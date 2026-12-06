@@ -13,7 +13,7 @@ import numpy as np
 from dancecv import debug_viz
 from dancecv.config import Params
 from dancecv.contract import (
-    BODY_PARTS, Alignment, DancerPair, DancerTrack, Dancers, Explanation, FreestyleMarks, Frames, Media, MirrorSpan, Mirroring, Results, Seed, Segment, Span, VideoDancers, load_alignment, pair_key,
+    BODY_PARTS, Alignment, DancerPair, DancerTrack, Dancers, Explanation, FreestyleMarks, Frames, Media, MirrorSpan, Mirroring, Results, Seed, Segment, Span, VideoDancers, dancers_in, load_alignment, pair_key,
 )
 from dancecv.explain import Explainer, SegmentExplanation, frames_flagged_pct
 from dancecv import freestyle as fs_mod
@@ -59,6 +59,24 @@ def write_poses(path: Path, ref_pts: np.ndarray, comp_pts: np.ndarray, ref_size:
     """poses.json, for the side-by-side pose views and coaching facts."""
     import json
     path.write_text(json.dumps(poses_dict(ref_pts, comp_pts, ref_size, comp_size, fps, mirrored),
+                               separators=(",", ":")))
+
+
+def write_dancer_poses(path: Path, ref_pose, comp_pose, params: Params, fps: float) -> None:
+    """dancer_poses.json: cleaned keypoints of every tracked dancer (not just the scored pair), so the
+    video overlays can show everyone. Per video: picture size and per dancer the same per-frame points
+    as poses.json."""
+    import json
+    T = min(len(ref_pose), len(comp_pose))
+
+    def video(seq) -> dict:
+        tracks = [_pose_track(clean(seq.kp[:T], params, person=p).pts, seq.width, seq.height)["points"]
+                  for p in range(seq.kp.shape[1])]
+        return {"width": seq.width, "height": seq.height, "tracks": tracks}
+
+    path.write_text(json.dumps({"schema_version": 1, "fps": fps, "joints": JOINT_NAMES,
+                                "limbs": [[name, a, b, part] for name, a, b, part, _ in LIMBS if name not in SHAPES],
+                                "reference": video(ref_pose), "comparison": video(comp_pose)},
                                separators=(",", ":")))
 
 
@@ -244,8 +262,8 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
     reseed = reference_seeds is not None or comparison_seeds is not None
     ref_seeds = reference_seeds if reference_seeds is not None else (previous.reference.seeds if previous else [])
     comp_seeds = comparison_seeds if comparison_seeds is not None else (previous.comparison.seeds if previous else [])
-    n_ref = len(ref_seeds) or reference_dancers or (previous.reference.max_people if previous else 1)
-    n_comp = len(comp_seeds) or comparison_dancers or (previous.comparison.max_people if previous else 1)
+    n_ref = dancers_in(ref_seeds) or reference_dancers or (previous.reference.max_people if previous else 1)
+    n_comp = dancers_in(comp_seeds) or comparison_dancers or (previous.comparison.max_people if previous else 1)
 
     # 1. Frame-locked trimmed clips (use the alignment step's if it made them).
     report("trim", 0.0)
@@ -273,6 +291,10 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
             raise ValueError(f"There is no dancer {r + 1} in the reference / dancer {c + 1} in the comparison video.")
     if not todo:
         raise ValueError("No dancers were found to compare.")
+    if n_r > 1 or n_c > 1:
+        write_dancer_poses(out_dir / "dancer_poses.json", ref_pose, comp_pose, params, fps)
+    else:
+        (out_dir / "dancer_poses.json").unlink(missing_ok=True)
     if reseed:  # who is who changed: pairings scored with the old dancers no longer mean anything
         shutil.rmtree(out_dir / "pairs", ignore_errors=True)
     if not dancers.primary:

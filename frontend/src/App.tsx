@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
-import { addPair, getCalibration, getDancers, getJob, getPoses, getResults, mediaUrl, putSeeds } from './api'
+import { addPair, getCalibration, getDancerPoses, getDancers, getJob, getPoses, getResults, mediaUrl, putSeeds } from './api'
 import ComparisonPlayer from './components/ComparisonPlayer/ComparisonPlayer'
 import LoadingScreen from './components/LoadingScreen'
 import UploadPanel from './components/UploadPanel'
-import type { Calibration, Dancers, JobStatus, Poses, Results, Seed } from './types'
+import type { Calibration, DancerPoses, Dancers, JobStatus, Poses, Results, Seed } from './types'
 
 // The job id lives in the URL (?job=…) so a reload or shared link reopens the results.
 function jobFromUrl(): string | null {
@@ -21,7 +21,9 @@ export default function App() {
   const [pair, setPair] = useState<string | null>(null) // "<reference>-<comparison>"; null for jobs without dancer data
   const [ready, setReady] = useState(false) // the job is done: results can be loaded
   const [pairBusy, setPairBusy] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null) // a problem that leaves the current results usable
+  const [dancerPoses, setDancerPoses] = useState<DancerPoses | null>(null)
+  // Something to tell the user that leaves the current results usable: a problem, or what a request changed.
+  const [notice, setNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null)
   const [version, setVersion] = useState(0) // bump to reload results after a re-score
   const [error, setError] = useState<string | null>(null)
 
@@ -36,6 +38,7 @@ export default function App() {
     setStatus(null)
     setResults(null)
     setPoses(null)
+    setDancerPoses(null)
     setDancers(null)
     setPair(null)
     setReady(false)
@@ -57,13 +60,26 @@ export default function App() {
         if (s.status === 'error') throw new Error(s.error ?? 'Following the dancers failed')
         if (s.status === 'done') break
       }
-      if (s.error) return void setNotice(s.error) // the clicks weren't usable; the earlier results are unchanged
+      if (s.error) { // the clicks weren't usable; the earlier results are unchanged
+        return void setNotice({ tone: 'error', text: `Nothing changed. ${s.error}` })
+      }
       const d = await getDancers(jobId)
       setDancers(d)
       setPair(d?.primary ?? null)
       setVersion((v) => v + 1)
+      const key = d?.primary
+      const now = d?.pairs.find((p) => `${p.reference}-${p.comparison}` === key)?.overall_score
+      const was = results?.overall_score
+      const tracked = (v: { dancers: unknown[] } | undefined) => v?.dancers.length ?? 0
+      setNotice({
+        tone: 'info',
+        text: `Tracking restarted from your clicks: ${tracked(d?.reference)} dancer(s) in the reference, ${tracked(d?.comparison)} in yours. `
+          + (now == null ? '' : was != null && Math.round(was) !== Math.round(now)
+            ? `Score ${Math.round(was)} → ${Math.round(now)}.`
+            : `Score ${Math.round(now)} (the people you picked are the ones already being compared, so it is the same).`),
+      })
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err))
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
     } finally {
       setPairBusy(false)
     }
@@ -131,10 +147,12 @@ export default function App() {
   useEffect(() => {
     if (!jobId || !ready) return
     let cancelled = false
-    Promise.all([getResults(jobId, pair), getPoses(jobId, pair).catch(() => null)])
-      .then(([r, p]) => {
+    Promise.all([getResults(jobId, pair), getPoses(jobId, pair).catch(() => null),
+      getDancerPoses(jobId).catch(() => null)])
+      .then(([r, p, dp]) => {
         if (cancelled) return
         setPoses(p)
+        setDancerPoses(dp)
         setResults(r)
       })
       .catch((err) => !cancelled && setError(String(err)))
@@ -185,6 +203,7 @@ export default function App() {
           onDismissNotice={() => setNotice(null)}
           results={results}
           poses={poses}
+          dancerPoses={dancerPoses}
           calibration={calibration}
           referenceUrl={mediaUrl(jobId, 'reference')}
           comparisonUrl={mediaUrl(jobId, 'comparison')}

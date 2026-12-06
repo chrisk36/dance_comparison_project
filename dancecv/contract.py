@@ -180,6 +180,15 @@ class Seed(BaseModel):
     y: float = Field(ge=0, le=1)
 
 
+SEED_MOMENT_S = 0.3  # clicks closer in time than this were made on the same frame
+
+
+def dancers_in(seeds: list[Seed]) -> int:
+    """How many dancers a list of clicks picks: the clicks made at the first moment. Clicking again at
+    a later moment (to correct drift) repeats the same dancers in the same order."""
+    return sum(1 for s in seeds if abs(s.time - seeds[0].time) <= SEED_MOMENT_S) if seeds else 0
+
+
 class VideoDancers(BaseModel):
     max_people: int  # how many people are tracked in this video
     dancers: list[DancerTrack]

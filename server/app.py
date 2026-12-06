@@ -28,7 +28,7 @@ from pydantic import BaseModel
 from dancecv import calibration
 from dancecv.alignment.audio import align as align_videos
 from dancecv.config import MAX_DANCERS, MAX_UPLOAD_MB, MAX_VIDEO_SECONDS, MIN_VIDEO_SECONDS, REPO_ROOT, Params
-from dancecv.contract import Alignment, Dancers, FreestyleMarks, Seed, pair_key, save_alignment
+from dancecv.contract import Alignment, Dancers, FreestyleMarks, Seed, dancers_in, pair_key, save_alignment
 from dancecv.pipeline import load_dancers, load_freestyle_marks, pair_dir, run_from_alignment
 
 JOBS_DIR = REPO_ROOT / "outputs" / "jobs"
@@ -396,6 +396,16 @@ def job_dancers(job_id: str) -> Dancers:
     return dancers
 
 
+@app.get("/api/jobs/{job_id}/dancer-poses")
+def job_dancer_poses(job_id: str) -> FileResponse:
+    """Keypoints of every tracked dancer in both clips (dancer_poses.json), for drawing everyone."""
+    _results(job_id)
+    path = _job_dir(job_id) / "dancer_poses.json"
+    if not path.is_file():
+        raise HTTPException(404, "no dancer poses for this job (one dancer per video, or scored earlier)")
+    return FileResponse(path, media_type="application/json")
+
+
 class PairRequest(BaseModel):
     reference: int  # 0-based dancer numbers
     comparison: int
@@ -465,8 +475,10 @@ def put_seeds(job_id: str, body: SeedsRequest) -> dict:
         raise HTTPException(409, "the job is still being processed")
     duration = len(res["frames"]["t"]) / res["fps"]
     for name, seeds in (("reference", body.reference), ("comparison", body.comparison)):
-        if seeds is not None and len(seeds) > MAX_DANCERS:
+        if seeds and dancers_in(seeds) > MAX_DANCERS:
             raise HTTPException(422, f"The {name} video can have up to {MAX_DANCERS} dancers.")
+        if seeds and len(seeds) % dancers_in(seeds):
+            raise HTTPException(422, f"Click the same dancers at every moment you add in the {name} video.")
         if any(sd.time > duration + 1e-6 for sd in seeds or []):
             raise HTTPException(422, f"A click is past the end of the clip ({duration:.1f} s).")
     _set(job_id, status="pose", progress=0.5, error=None, detail="Following the dancers you picked")

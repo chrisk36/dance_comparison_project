@@ -108,6 +108,9 @@ def test_every_comparison_dancer_is_scored_against_the_reference(job):
     assert (out / "results.json").exists() and (out / "pairs" / "0-1" / "results.json").exists()
     assert (out / "pairs" / "0-1" / "poses.json").exists()
     assert [len(t.centre) for t in d.comparison.dancers] == [T, T]
+    dp = json.loads((out / "dancer_poses.json").read_text())
+    assert len(dp["reference"]["tracks"]) == 1 and len(dp["comparison"]["tracks"]) == 2
+    assert len(dp["comparison"]["tracks"][1]) == T and len(dp["comparison"]["tracks"][1][0]) == 2 * len(dp["joints"])
     # media paths of a pair point back at the job's clips
     media = json.loads((out / "pairs" / "0-1" / "results.json").read_text())["media"]
     assert ((out / "pairs" / "0-1") / media["comparison_trimmed"]).resolve() == (out / "comp_clip.mp4").resolve()
@@ -138,6 +141,7 @@ def test_results_and_poses_per_pair(client):
     assert primary != other
     assert client.get("/api/jobs/abc123/results", params={"pair": "0-0"}).json()["overall_score"] == primary
     assert client.get("/api/jobs/abc123/poses", params={"pair": "0-1"}).status_code == 200
+    assert client.get("/api/jobs/abc123/dancer-poses").status_code == 200
     d = client.get("/api/jobs/abc123/dancers").json()
     assert d["primary"] == "0-0" and len(d["pairs"]) == 2
 
@@ -314,3 +318,47 @@ def test_a_missed_dancer_is_not_replaced_by_the_neighbour():
     assert kp.shape[1] == 1
     assert np.isnan(kp[10:15, 0, 11, 0]).all()  # missing, not the neighbour
     assert (kp[[0, 9, 15, 29], 0, 11, 0] == 150).all()
+
+
+def test_click_on_a_dancer_missed_in_that_frame_anchors_on_a_nearby_one():
+    T = 40
+    dets = []
+    for t in range(T):
+        frame = [(person(150), person(150)), (person(600), person(600))]
+        if 15 <= t <= 24:
+            frame = frame[:1]  # the right dancer is not detected around the clicked moment (frame 20)
+        dets.append(frame)
+    seeds = [Seed(time=20 / 30, x=150 / 800, y=200 / 600), Seed(time=20 / 30, x=600 / 800, y=200 / 600)]
+    kp, _ = _build_tracks(dets, 800, 600, max_people=2, fps=30, seeds=seeds, times=np.arange(T) / 30)
+    assert (kp[[0, 10, 30, 39], 0, 11, 0] == 150).all() and (kp[[0, 10, 30, 39], 1, 11, 0] == 600).all()
+    assert np.isnan(kp[20, 1, 11, 0])  # still missing where the detector missed her
+    # nobody within 0.7 s: a user-facing error naming the dancer
+    far = [[(person(150), person(150))] * 1 for _ in range(T)]
+    with pytest.raises(ValueError, match="dancer 2"):
+        _build_tracks(far, 800, 600, max_people=2, fps=30, seeds=seeds, times=np.arange(T) / 30)
+
+
+def test_clicking_again_later_corrects_drift():
+    T = 60
+    dets = []
+    for t in range(T):
+        # Two dancers 40 px apart who cross while hidden (frames 25-34) and come out swapped.
+        a, b = (100, 140) if t < 25 else (140, 100)
+        frame = [(person(a), person(a)), (person(b), person(b))] if not 25 <= t < 35 else []
+        dets.append(frame)
+    times = np.arange(T) / 30
+    first = [Seed(time=0.0, x=100 / 800, y=1 / 3), Seed(time=0.0, x=140 / 800, y=1 / 3)]
+    kp, _ = _build_tracks(dets, 800, 600, 2, 30, seeds=first, times=times)
+    assert kp[50, 0, 11, 0] == 100  # one set of clicks: dancer 1 is taken to be whoever is nearest, wrongly
+    again = first + [Seed(time=50 / 30, x=140 / 800, y=1 / 3), Seed(time=50 / 30, x=100 / 800, y=1 / 3)]
+    kp, _ = _build_tracks(dets, 800, 600, 2, 30, seeds=again, times=times)
+    assert kp[10, 0, 11, 0] == 100 and kp[10, 1, 11, 0] == 140  # before the crossing: from the first clicks
+    assert kp[55, 0, 11, 0] == 140 and kp[55, 1, 11, 0] == 100  # after: from the second clicks
+    assert kp.shape[1] == 2
+
+
+def test_inconsistent_repeat_clicks_are_rejected():
+    dets = [[(person(100), person(100)), (person(300), person(300))] for _ in range(30)]
+    sd = lambda t, x: Seed(time=t, x=x / 800, y=1 / 3)  # noqa: E731
+    with pytest.raises(ValueError, match="same dancers"):
+        _build_tracks(dets, 800, 600, 2, 30, seeds=[sd(0, 100), sd(0, 300), sd(0.5, 100)], times=np.arange(30) / 30)

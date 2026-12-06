@@ -1,5 +1,5 @@
 // Thin client for the FastAPI backend (endpoints: server/app.py).
-import type { Calibration, ChatReply, ChatTurn, CoachingStatus, Dancers, FreestyleMarks, JobStatus, Limits, Poses, Results, Seed } from './types'
+import type { Calibration, ChatReply, ChatTurn, CoachingStatus, DancerPoses, Dancers, FreestyleMarks, JobStatus, Limits, Poses, Results, Seed } from './types'
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -75,6 +75,13 @@ export async function putSeeds(jobId: string, seeds: { reference: Seed[] | null;
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(seeds),
   }))
+}
+
+/** Keypoints of every tracked dancer; null when each video has one dancer. */
+export async function getDancerPoses(jobId: string): Promise<DancerPoses | null> {
+  const res = await fetch(`/api/jobs/${jobId}/dancer-poses`)
+  if (res.status === 404) return null
+  return json(res)
 }
 
 /** Scores another pairing (0-based dancer numbers); poll getJob until done, then reload getDancers. */

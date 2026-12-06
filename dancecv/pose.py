@@ -9,7 +9,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from dancecv.config import CACHE_DIR, MAX_DANCERS, MODELS_DIR
-from dancecv.contract import Seed
+from dancecv.contract import SEED_MOMENT_S, Seed, dancers_in
 from dancecv.video_io import iter_frames, probe
 
 N_LANDMARKS = 33
@@ -123,7 +123,7 @@ def click_distance(kp: np.ndarray, xy: np.ndarray) -> float:
 
 def follow_seeds(centroids: list[list[Optional[np.ndarray]]], start_frame: int,
                  start: dict[int, tuple[int, np.ndarray]], max_dist: float, max_gap: int,
-                 ) -> list[list[Optional[int]]]:
+                 lo: int = 0, hi: Optional[int] = None) -> list[list[Optional[int]]]:
     """Follow the clicked dancers forwards and backwards from the frame they were clicked in.
 
     start: dancer -> (detection index in start_frame, its position); it should include the people who
@@ -133,13 +133,14 @@ def follow_seeds(centroids: list[list[Optional[np.ndarray]]], start_frame: int,
     Each frame, every followed person takes the nearest unclaimed detection within reach of where they
     were last seen; the reach grows (up to 2x) the longer they have been missing, and nobody is given
     up, so a dancer is picked up again on return.
-    Returns per frame the number of each detection's person.
+    Only frames lo..hi-1 are followed (default: all). Returns per frame the number of each detection's person.
     """
     ids: list[list[Optional[int]]] = [[None] * len(d) for d in centroids]
     for k, (d, _) in start.items():
         ids[start_frame][d] = k
     first_new = max(start, default=-1) + 1
-    for frames in (range(start_frame + 1, len(centroids)), range(start_frame - 1, -1, -1)):
+    hi = len(centroids) if hi is None else hi
+    for frames in (range(start_frame + 1, hi), range(start_frame - 1, lo - 1, -1)):
         last = {k: (pos, start_frame) for k, (_, pos) in start.items()}
         next_id = first_new
         for t in frames:
@@ -181,24 +182,57 @@ def _build_tracks(dets: list[list[tuple[np.ndarray, np.ndarray]]], width: int, h
     cents = [[torso_centre(kp) for kp, _ in frame] for frame in dets]
     max_dist, max_gap = 0.2 * max(width, height), max(1, int(round(fps)))
     if seeds:
-        # All seeds share one moment: the frame closest to the first click's time.
-        t0 = int(np.argmin(np.abs(np.asarray(times) - seeds[0].time))) if times is not None else 0
-        start: dict[int, tuple[int, np.ndarray]] = {}
-        taken: set[int] = set()
         scale = np.array([width, height])
-        for k, seed in enumerate(seeds):
-            xy = np.array([seed.x, seed.y]) * scale
-            near = sorted((click_distance(kp, xy), d) for d, (kp, _) in enumerate(dets[t0]) if d not in taken)
-            if not near or near[0][0] > 0.15 * max(width, height) or cents[t0][near[0][1]] is None:
-                raise ValueError(f"No one was found where you clicked for dancer {k + 1}. Pause on a moment "
+        K = dancers_in(seeds)
+        if len(seeds) % K:
+            raise ValueError("Click the same dancers, in the same order, at every moment you add.")
+        groups = sorted((seeds[g:g + K] for g in range(0, len(seeds), K)), key=lambda grp: grp[0].time)
+        if any(abs(sd.time - grp[0].time) > SEED_MOMENT_S for grp in groups for sd in grp):
+            raise ValueError("Click all the dancers at one moment before moving on to another.")
+        tt = np.asarray(times) if times is not None else np.zeros(1)
+        centres = [int(np.argmin(np.abs(tt - grp[0].time))) for grp in groups]
+        # Each stretch of the video is followed from the clicks nearest to it (so drift cannot build up).
+        edges = [0] + [(a + b) // 2 + 1 for a, b in zip(centres, centres[1:])] + [T]
+
+        def anchor(grp: list[Seed], t0: int) -> tuple[Optional[dict[int, tuple[int, np.ndarray]]], int]:
+            """Match every click to a detection in frame t0 (nearest keypoint, within reach): (start, -1), or
+            (None, the first click nobody was found for)."""
+            start: dict[int, tuple[int, np.ndarray]] = {}
+            taken: set[int] = set()
+            for k, seed in enumerate(grp):
+                xy = np.array([seed.x, seed.y]) * scale
+                near = sorted((click_distance(kp, xy), d) for d, (kp, _) in enumerate(dets[t0]) if d not in taken)
+                if not near or near[0][0] > 0.15 * max(width, height) or cents[t0][near[0][1]] is None:
+                    return None, k
+                taken.add(near[0][1])
+                start[k] = (near[0][1], cents[t0][near[0][1]])
+            for d, c in enumerate(cents[t0]):  # everyone else in view: followed, never output
+                if d not in taken and c is not None:
+                    start[len(start)] = (d, c)
+            return start, -1
+
+        ids: list[list[Optional[int]]] = [[None] * len(d) for d in dets]
+        reach = max(1, int(round(0.7 * fps)))
+        for g, grp in enumerate(groups):
+            lo, hi = edges[g], edges[g + 1]
+            # The detector misses people in some frames, so a click may land on someone who is not detected in
+            # exactly that frame: use the closest frame (within ~0.7 s) where every clicked person is found.
+            start, missing = None, 0
+            for off in sorted(range(-reach, reach + 1), key=abs):
+                if lo <= centres[g] + off < hi:
+                    start, failed = anchor(grp, centres[g] + off)
+                    if start is not None:
+                        t0 = centres[g] + off
+                        break
+                    if off == 0:
+                        missing = failed
+            if start is None:
+                raise ValueError(f"No one was found where you clicked for dancer {missing + 1}. Pause on a moment "
                                  "when every dancer is fully in view and click on the person.")
-            taken.add(near[0][1])
-            start[k] = (near[0][1], cents[t0][near[0][1]])
-        for d, c in enumerate(cents[t0]):  # everyone else in view: followed, never output
-            if d not in taken and c is not None:
-                start[len(start)] = (d, c)
-        ids = follow_seeds(cents, t0, start, max_dist, max_gap)
-        keep = list(range(len(seeds)))
+            part = follow_seeds(cents, t0, start, max_dist, max_gap, lo, hi)
+            for t in range(lo, hi):
+                ids[t] = part[t]
+        keep = list(range(K))
     else:
         ids = assign_tracks(cents, max_dist=max_dist, max_gap=max_gap)
         seen: dict[int, list[int]] = {}
@@ -304,7 +338,7 @@ def extract_poses(video: str | Path, model: str = "full", use_cache: bool = True
     dancers): detect everyone per frame, then track; see track_poses and PoseSeq for the columns.
     """
     if max_people > 1 or seeds:
-        return track_poses(detect_poses(video, model, use_cache, progress), len(seeds) if seeds else max_people, seeds)
+        return track_poses(detect_poses(video, model, use_cache, progress), dancers_in(seeds) if seeds else max_people, seeds)
 
     import cv2
     import mediapipe as mp

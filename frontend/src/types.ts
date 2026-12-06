@@ -252,6 +252,12 @@ export type CoachingStatus =
   | { status: 'done'; coaching: Coaching; stale: boolean }
 
 // ----- Several dancers (dancecv/contract.py) -----
+/** dancer_poses.json: every tracked dancer's keypoints (same layout as a PoseTrack, per dancer). */
+export interface DancerPoses {
+  reference: { width: number; height: number; tracks: (number | null)[][][] }
+  comparison: { width: number; height: number; tracks: (number | null)[][][] }
+}
+
 export interface DancerTrack {
   id: number
   label: string
