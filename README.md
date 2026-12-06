@@ -47,6 +47,8 @@ Command line, without the UI:
 
 **Several dancers.** Say how many people dance in each video (up to 4) when uploading. Each is tracked through the video and numbered left to right, and every pairing is scored separately: one reference dancer is compared with everyone in the comparison video, or with several on both sides they pair up left to right. Pick who matches whom in the app (the "Match dancers" menus, or click a numbered dancer in a video); a pairing that isn't scored yet is scored in a few seconds. Each pairing has its own score, moments, freestyle sections and coaching. On the command line: `--ref-dancers 1 --comp-dancers 3 [--pair 1-2]`. Multi-person tracking detects every frame afresh (about 1.7x slower than a solo video).
 
+**Picking the dancers by clicking.** If the automatic tracking picks the wrong people or numbers them in a different order, click **Pick dancers** under the videos, pause on a moment when everyone is in view, and click each dancer in the order you want them numbered (reference and/or comparison video). Tracking restarts from your clicks, follows only the people you clicked and ignores the rest, and every pairing is re-scored. Everyone MediaPipe detects is cached the first time, so this takes seconds. If nobody is under a click, the earlier results are kept and the app says so. Clicks are saved in `dancers.json` and kept on later re-scores. Tracking follows position only, so dancers who overlap heavily, or whom the detector keeps missing, can still be swapped for stretches: pick a moment where they are apart.
+
 Inputs are a video file or a public TikTok link (downloaded with yt-dlp) per side.
 
 ## Where things are defined

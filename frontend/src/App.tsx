@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
-import { addPair, getCalibration, getDancers, getJob, getPoses, getResults, mediaUrl } from './api'
+import { addPair, getCalibration, getDancers, getJob, getPoses, getResults, mediaUrl, putSeeds } from './api'
 import ComparisonPlayer from './components/ComparisonPlayer/ComparisonPlayer'
 import LoadingScreen from './components/LoadingScreen'
 import UploadPanel from './components/UploadPanel'
-import type { Calibration, Dancers, JobStatus, Poses, Results } from './types'
+import type { Calibration, Dancers, JobStatus, Poses, Results, Seed } from './types'
 
 // The job id lives in the URL (?job=…) so a reload or shared link reopens the results.
 function jobFromUrl(): string | null {
@@ -21,6 +21,7 @@ export default function App() {
   const [pair, setPair] = useState<string | null>(null) // "<reference>-<comparison>"; null for jobs without dancer data
   const [ready, setReady] = useState(false) // the job is done: results can be loaded
   const [pairBusy, setPairBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null) // a problem that leaves the current results usable
   const [version, setVersion] = useState(0) // bump to reload results after a re-score
   const [error, setError] = useState<string | null>(null)
 
@@ -38,7 +39,34 @@ export default function App() {
     setDancers(null)
     setPair(null)
     setReady(false)
+    setNotice(null)
     setError(null)
+  }
+
+  // Re-track from clicks on the dancers; everything is re-scored, so reload who is who afterwards.
+  async function seedDancers(seeds: { reference: Seed[] | null; comparison: Seed[] | null }) {
+    if (!jobId || pairBusy) return
+    setPairBusy(true)
+    setNotice(null)
+    try {
+      await putSeeds(jobId, seeds)
+      let s: JobStatus
+      for (;;) {
+        await new Promise((res) => setTimeout(res, 500))
+        s = await getJob(jobId)
+        if (s.status === 'error') throw new Error(s.error ?? 'Following the dancers failed')
+        if (s.status === 'done') break
+      }
+      if (s.error) return void setNotice(s.error) // the clicks weren't usable; the earlier results are unchanged
+      const d = await getDancers(jobId)
+      setDancers(d)
+      setPair(d?.primary ?? null)
+      setVersion((v) => v + 1)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPairBusy(false)
+    }
   }
 
   // Pick a reference/comparison dancer pairing; one that isn't scored yet is scored first (a few seconds).
@@ -152,6 +180,9 @@ export default function App() {
           pair={pair}
           pairBusy={pairBusy}
           onPickPair={pickPair}
+          onSeed={seedDancers}
+          notice={notice}
+          onDismissNotice={() => setNotice(null)}
           results={results}
           poses={poses}
           calibration={calibration}

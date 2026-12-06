@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -12,7 +13,7 @@ import numpy as np
 from dancecv import debug_viz
 from dancecv.config import Params
 from dancecv.contract import (
-    BODY_PARTS, Alignment, DancerPair, DancerTrack, Dancers, Explanation, FreestyleMarks, Frames, Media, MirrorSpan, Mirroring, Results, Segment, Span, VideoDancers, load_alignment, pair_key,
+    BODY_PARTS, Alignment, DancerPair, DancerTrack, Dancers, Explanation, FreestyleMarks, Frames, Media, MirrorSpan, Mirroring, Results, Seed, Segment, Span, VideoDancers, load_alignment, pair_key,
 )
 from dancecv.explain import Explainer, SegmentExplanation, frames_flagged_pct
 from dancecv import freestyle as fs_mod
@@ -199,7 +200,7 @@ def load_dancers(out_dir: Path) -> Optional[Dancers]:
     return Dancers.model_validate_json(f.read_text()) if f.exists() else None
 
 
-def _video_dancers(seq, max_people: int) -> VideoDancers:
+def _video_dancers(seq, max_people: int, seeds: list[Seed]) -> VideoDancers:
     present = np.isfinite(seq.kp[:, :, [11, 12, 23, 24], 0]).any(axis=2)  # (T, P)
     tracks = []
     for p in range(seq.kp.shape[1]):
@@ -209,7 +210,7 @@ def _video_dancers(seq, max_people: int) -> VideoDancers:
             centre.append(None if c is None else [round(float(c[0]) / seq.width, 3), round(float(c[1]) / seq.height, 3)])
         tracks.append(DancerTrack(id=p, label=f"Dancer {p + 1}", presence=round(float(present[:, p].mean()), 3),
                                   centre=centre))
-    return VideoDancers(max_people=max_people, dancers=tracks)
+    return VideoDancers(max_people=max_people, dancers=tracks, seeds=seeds)
 
 
 def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = None,
@@ -217,7 +218,9 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
                        progress: Optional[Progress] = None,
                        freestyle: Optional[FreestyleMarks] = None,
                        reference_dancers: Optional[int] = None, comparison_dancers: Optional[int] = None,
-                       pairs: Optional[list[tuple[int, int]]] = None) -> Results:
+                       pairs: Optional[list[tuple[int, int]]] = None,
+                       reference_seeds: Optional[list[Seed]] = None,
+                       comparison_seeds: Optional[list[Seed]] = None) -> Results:
     """Score the comparison video against the reference. Writes <out_dir>/results.json.
 
     freestyle: sections a person marked/rejected; default: <out_dir>/freestyle.json if present.
@@ -226,6 +229,9 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
     pairs: (reference dancer, comparison dancer) pairings to score (default: default_pairs). The
         first new pair in a fresh job is the primary one: its results.json is <out_dir>/results.json
         and the others are written to <out_dir>/pairs/<ref>-<comp>/. Returns the first pair's results.
+    reference_seeds / comparison_seeds: clicks that pick the dancers of a video (dancer N = Nth click).
+        None keeps what dancers.json has (clicks, or automatic tracking); [] goes back to automatic.
+        New clicks change who is who, so every earlier pairing is discarded (once tracking succeeded).
     """
     params = params or Params()
     alignment_path = Path(alignment_path)
@@ -235,8 +241,11 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
 
     al = load_alignment(alignment_path)
     previous = load_dancers(out_dir)
-    n_ref = reference_dancers or (previous.reference.max_people if previous else 1)
-    n_comp = comparison_dancers or (previous.comparison.max_people if previous else 1)
+    reseed = reference_seeds is not None or comparison_seeds is not None
+    ref_seeds = reference_seeds if reference_seeds is not None else (previous.reference.seeds if previous else [])
+    comp_seeds = comparison_seeds if comparison_seeds is not None else (previous.comparison.seeds if previous else [])
+    n_ref = len(ref_seeds) or reference_dancers or (previous.reference.max_people if previous else 1)
+    n_comp = len(comp_seeds) or comparison_dancers or (previous.comparison.max_people if previous else 1)
 
     # 1. Frame-locked trimmed clips (use the alignment step's if it made them).
     report("trim", 0.0)
@@ -247,13 +256,16 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
         ref_clip, comp_clip = str(out_dir / REFERENCE_CLIP), str(out_dir / COMPARISON_CLIP)
 
     # 2. Pose extraction (cached per file).
-    ref_pose = extract_poses(ref_clip, params.model, progress=lambda f: report("pose", 0.5 * f), max_people=n_ref)
+    ref_pose = extract_poses(ref_clip, params.model, progress=lambda f: report("pose", 0.5 * f), max_people=n_ref,
+                          seeds=ref_seeds or None)
     comp_pose = extract_poses(comp_clip, params.model, progress=lambda f: report("pose", 0.5 + 0.5 * f),
-                              max_people=n_comp)
+                              max_people=n_comp, seeds=comp_seeds or None)
 
     fps = TARGET_FPS
-    dancers = Dancers(reference=_video_dancers(ref_pose, n_ref), comparison=_video_dancers(comp_pose, n_comp),
-                      primary=previous.primary if previous else "", pairs=list(previous.pairs) if previous else [])
+    keep_pairs = previous is not None and not reseed
+    dancers = Dancers(reference=_video_dancers(ref_pose, n_ref, ref_seeds),
+                      comparison=_video_dancers(comp_pose, n_comp, comp_seeds),
+                      primary=previous.primary if keep_pairs else "", pairs=list(previous.pairs) if keep_pairs else [])
     n_r, n_c = len(dancers.reference.dancers), len(dancers.comparison.dancers)
     todo = pairs if pairs is not None else default_pairs(n_r, n_c)
     for r, c in todo:
@@ -261,6 +273,8 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
             raise ValueError(f"There is no dancer {r + 1} in the reference / dancer {c + 1} in the comparison video.")
     if not todo:
         raise ValueError("No dancers were found to compare.")
+    if reseed:  # who is who changed: pairings scored with the old dancers no longer mean anything
+        shutil.rmtree(out_dir / "pairs", ignore_errors=True)
     if not dancers.primary:
         dancers.primary = pair_key(*todo[0])
 

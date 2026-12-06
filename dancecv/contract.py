@@ -172,9 +172,19 @@ class DancerTrack(BaseModel):
     centre: list[Optional[list[float]]]  # per frame [x, y] of the torso, 0..1 of the picture; null if unseen
 
 
+class Seed(BaseModel):
+    """A click on one dancer at one moment: tracking starts from it and follows that person."""
+
+    time: float = Field(ge=0)  # trimmed-clip seconds
+    x: float = Field(ge=0, le=1)  # position in the picture, 0..1 (unmirrored)
+    y: float = Field(ge=0, le=1)
+
+
 class VideoDancers(BaseModel):
-    max_people: int  # how many people the uploader said are in this video
+    max_people: int  # how many people are tracked in this video
     dancers: list[DancerTrack]
+    # Clicks that picked the dancers (dancer N = Nth seed); empty = found automatically, left to right.
+    seeds: list[Seed] = Field(default_factory=list)
 
 
 class DancerPair(BaseModel):

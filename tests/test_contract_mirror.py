@@ -22,6 +22,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "Segment": contract.Segment,
     "Span": contract.Span,
     "DancerTrack": contract.DancerTrack,
+    "Seed": contract.Seed,
     "VideoDancers": contract.VideoDancers,
     "DancerPair": contract.DancerPair,
     "Dancers": contract.Dancers,

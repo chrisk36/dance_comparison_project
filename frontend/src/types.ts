@@ -260,9 +260,18 @@ export interface DancerTrack {
   centre: ([number, number] | null)[]
 }
 
+/** A click on one dancer at one moment (picture position 0..1, unmirrored; time in clip seconds). */
+export interface Seed {
+  time: number
+  x: number
+  y: number
+}
+
 export interface VideoDancers {
   max_people: number
   dancers: DancerTrack[]
+  /** Clicks that picked the dancers (dancer N = Nth click); empty = found automatically. */
+  seeds: Seed[]
 }
 
 export interface DancerPair {

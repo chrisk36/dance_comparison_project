@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Pause, Play } from 'lucide-react'
-import type { Calibration, Dancers, Poses, Results, Segment } from '../../types'
+import { Loader2, MousePointerClick, Pause, Play } from 'lucide-react'
+import type { Calibration, Dancers, Poses, Results, Seed, Segment } from '../../types'
 import { LEVEL_COLOR, LEVEL_LABEL } from '../../syncColor'
 import { RATING_LABEL, RATING_STYLE, verdict } from '../../calibration'
 import { MomentCoaching } from '../explain/Coaching'
@@ -15,6 +15,7 @@ import DancerBadges from './DancerBadges'
 import DancerPicker from './DancerPicker'
 import PartHeatmap from './PartHeatmap'
 import { buildSyncTrack } from './syncTrack'
+import SeedLayer, { type Point } from './SeedLayer'
 import SegmentList from './SegmentList'
 import Timeline from './Timeline'
 import { useSyncedVideos } from './useSyncedVideos'
@@ -31,6 +32,11 @@ interface Props {
   /** A newly picked pairing is being scored. */
   pairBusy: boolean
   onPickPair(reference: number, comparison: number): void
+  /** Re-track from clicks on the dancers (null = leave that video as it is). */
+  onSeed(seeds: { reference: Seed[] | null; comparison: Seed[] | null }): void
+  /** A problem with the last request that leaves the results usable (e.g. a click nobody was under). */
+  notice: string | null
+  onDismissNotice(): void
   results: Results
   poses: Poses | null
   calibration: Calibration | null
@@ -41,13 +47,18 @@ interface Props {
 }
 
 /** The two trimmed clips side by side, with a live in-sync colour, the flagged moments and why. */
-export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPickPair, results, poses, calibration, referenceUrl, comparisonUrl, onRescored }: Props) {
+export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPickPair, onSeed, notice, onDismissNotice, results, poses, calibration, referenceUrl, comparisonUrl, onRescored }: Props) {
   const { refVideo, compVideo, playing, play, pause, seek, frame, time, duration } = useSyncedVideos(results.fps)
   const track = useMemo(() => buildSyncTrack(results), [results])
   const [mirrorComp, setMirrorComp] = useState(results.mirrored.global)
   const [audio, setAudio] = useState<'reference' | 'comparison'>('reference')
   const [showPoses, setShowPoses] = useState(true)
   const [tab, setTab] = useState<Tab>('coach')
+  // Picking dancers by clicking on them (all clicks refer to one moment, the playhead when the first was made).
+  const [seeding, setSeeding] = useState(false)
+  const [seedPts, setSeedPts] = useState<{ reference: Point[]; comparison: Point[] }>({ reference: [], comparison: [] })
+  const [seedTime, setSeedTime] = useState(0)
+  const maxDancers = 4
   const [selected, setSelected] = useState<number | null>(results.segments.length ? 0 : null)
   // Re-scoring can change the segments: fall back to none if the selection no longer exists.
   const selectedSegment = selected === null ? null : results.segments[selected] ?? null
@@ -71,6 +82,25 @@ export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPic
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [playing, play, pause])
+
+  function startSeeding() {
+    pause()
+    setSeedPts({ reference: [], comparison: [] })
+    setSeeding(true)
+  }
+
+  function addSeed(which: 'reference' | 'comparison', p: Point) {
+    const started = seedPts.reference.length + seedPts.comparison.length > 0
+    const moved = started && Math.abs(time - seedTime) > 0.1 // the playhead moved: earlier clicks were another moment
+    setSeedTime(time)
+    setSeedPts((cur) => ({ ...(moved ? { reference: [], comparison: [] } : cur), [which]: [...(moved ? [] : cur[which]), p] }))
+  }
+
+  function applySeeds() {
+    const seeds = (pts: Point[]): Seed[] | null => (pts.length ? pts.map((p) => ({ time: seedTime, ...p })) : null)
+    onSeed({ reference: seeds(seedPts.reference), comparison: seeds(seedPts.comparison) })
+    setSeeding(false)
+  }
 
   function selectSegment(s: Segment) {
     setSelected(results.segments.indexOf(s))
@@ -132,6 +162,29 @@ export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPic
           </div>
         </header>
 
+        {notice && (
+          <div role="alert" className="flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">
+            <span className="flex-1">{notice}</span>
+            <button type="button" onClick={onDismissNotice} className="font-medium hover:underline">Dismiss</button>
+          </div>
+        )}
+        {seeding && poses && (
+          <div className="space-y-2 rounded-xl border border-brand/40 bg-brand-soft px-3 py-2.5 text-xs text-slate-600">
+            <div>
+              <span className="font-medium text-ink">Pick the dancers.</span> Pause on a moment when everyone is in view,
+              then click each dancer, in the order you want them numbered, in the video(s) you want to fix. Anyone you
+              don't click is ignored. Reference: <b>{seedPts.reference.length}</b> picked · You: <b>{seedPts.comparison.length}</b> picked.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={applySeeds} disabled={!seedPts.reference.length && !seedPts.comparison.length}
+                className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white disabled:opacity-40">Track these dancers</button>
+              <button type="button" onClick={() => setSeedPts({ reference: [], comparison: [] })}
+                className="rounded-lg bg-white px-3 py-1.5 ring-1 ring-slate-200 hover:ring-brand">Clear clicks</button>
+              <button type="button" onClick={() => setSeeding(false)}
+                className="rounded-lg bg-white px-3 py-1.5 ring-1 ring-slate-200 hover:ring-brand">Cancel</button>
+            </div>
+          </div>
+        )}
         {dancers && multi && (
           <DancerPicker dancers={dancers} reference={selRef} comparison={selComp} busy={pairBusy} onChange={onPickPair} />
         )}
@@ -144,7 +197,11 @@ export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPic
               {poses && showPoses && (
                 <PoseOverlay poses={poses} results={results} which="reference" frame={frame} flipped={false} />
               )}
-              {dancers && poses && dancers.reference.dancers.length > 1 && (
+              {seeding && poses && (
+                <SeedLayer width={poses.reference.width} height={poses.reference.height} points={seedPts.reference}
+                  flipped={false} max={maxDancers} onAdd={(p) => addSeed('reference', p)} />
+              )}
+              {!seeding && dancers && poses && dancers.reference.dancers.length > 1 && (
                 <DancerBadges dancers={dancers.reference} width={poses.reference.width} height={poses.reference.height}
                   frame={frame} selected={selRef} flipped={false} onPick={(id) => onPickPair(id, selComp)} />
               )}
@@ -158,7 +215,11 @@ export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPic
               {poses && showPoses && (
                 <PoseOverlay poses={poses} results={results} which="comparison" frame={frame} flipped={mirrorComp} />
               )}
-              {dancers && poses && dancers.comparison.dancers.length > 1 && (
+              {seeding && poses && (
+                <SeedLayer width={poses.comparison.width} height={poses.comparison.height} points={seedPts.comparison}
+                  flipped={mirrorComp} max={maxDancers} onAdd={(p) => addSeed('comparison', p)} />
+              )}
+              {!seeding && dancers && poses && dancers.comparison.dancers.length > 1 && (
                 <DancerBadges dancers={dancers.comparison} width={poses.comparison.width} height={poses.comparison.height}
                   frame={frame} selected={selComp} flipped={mirrorComp} onPick={(id) => onPickPair(selRef, id)} />
               )}
@@ -194,6 +255,14 @@ export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPic
               <input type="checkbox" checked={mirrorComp} onChange={(e) => setMirrorComp(e.target.checked)} />
               Mirror
             </label>
+            {poses && (
+              <button type="button" onClick={startSeeding} disabled={seeding || pairBusy}
+                title="Click on each dancer to tell the tracker who to follow"
+                className="flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 hover:text-ink disabled:opacity-50">
+                {pairBusy ? <Loader2 size={12} className="animate-spin" /> : <MousePointerClick size={12} />}
+                {pairBusy ? 'Working…' : 'Pick dancers'}
+              </button>
+            )}
             {poses && (
               <label className="flex items-center gap-1.5"
                 title="Limbs coloured by match: green ok, amber off, red wrong">

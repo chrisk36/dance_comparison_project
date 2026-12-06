@@ -81,7 +81,7 @@ def job(tmp_path, monkeypatch):
     seqs = {"ref": fake_seq([ref], [0]), "comp": fake_seq([ref, dancer(T, seed=7)], [0, 300])}
     asked = {}
 
-    def fake_extract(clip, model="full", use_cache=True, progress=None, max_people=1):
+    def fake_extract(clip, model="full", use_cache=True, progress=None, max_people=1, seeds=None):
         asked[Path(clip).name] = max_people
         return seqs["ref" if "ref" in str(clip) else "comp"]
 
@@ -173,3 +173,144 @@ def test_dancer_counts_validated(tmp_path, monkeypatch):
     r = c.post("/api/jobs", files={"reference": ("r.mp4", v, "video/mp4"), "comparison": ("c.mp4", v, "video/mp4")},
                data={"comparison_dancers": "9"})
     assert r.status_code == 422
+
+
+# --- click-to-seed -------------------------------------------------------------------------
+from dancecv.contract import Seed  # noqa: E402
+from dancecv.pose import follow_seeds  # noqa: E402
+
+
+def test_seeded_columns_follow_click_order_and_ignore_bystanders():
+    T = 40
+    dets = []
+    for t in range(T):
+        # left dancer, right dancer, and a bystander at x=380 who never gets clicked
+        dets.append([(person(150), person(150)), (person(600), person(600)), (person(380), person(380))])
+    seeds = [Seed(time=0.5, x=600 / 800, y=200 / 600), Seed(time=0.5, x=150 / 800, y=200 / 600)]  # right first
+    kp, _ = _build_tracks(dets, 800, 600, max_people=2, fps=30, seeds=seeds, times=np.arange(T) / 30)
+    assert kp.shape[:2] == (T, 2)  # the bystander has no column
+    assert np.nanmedian(kp[:, 0, 11, 0]) == 600 and np.nanmedian(kp[:, 1, 11, 0]) == 150
+
+
+def test_seeded_tracking_runs_both_ways_and_survives_a_crossing_gap():
+    T = 60
+    dets = []
+    for t in range(T):
+        frame = [(person(100 + 5 * t), person(0)), (person(700 - 5 * t), person(0))]  # they pass each other
+        if t in (30, 31, 32):
+            frame = frame[:1]  # the second dancer is hidden while passing
+        dets.append(frame)
+    # anchor at a moment when both are visible (frame 20); frames 30-32 hide the second dancer
+    seeds = [Seed(time=20 / 30, x=(100 + 100) / 800, y=1 / 3), Seed(time=20 / 30, x=(700 - 100) / 800, y=1 / 3)]
+    kp, _ = _build_tracks(dets, 800, 600, max_people=2, fps=30, seeds=seeds, times=np.arange(T) / 30)
+    assert kp[0, 0, 11, 0] == 100 and kp[0, 1, 11, 0] == 700  # backwards to the start
+    assert kp[59, 0, 11, 0] == 100 + 5 * 59 and kp[59, 1, 11, 0] == 700 - 5 * 59  # forwards, after the gap
+    assert np.isnan(kp[31, 1, 11, 0])  # while hidden
+
+
+def test_click_with_nobody_there_is_a_user_error():
+    dets = [[(person(150), person(150))] for _ in range(20)]
+    with pytest.raises(ValueError, match="dancer 1"):
+        _build_tracks(dets, 800, 600, max_people=1, fps=30, seeds=[Seed(time=0, x=0.9, y=0.9)], times=np.arange(20) / 30)
+
+
+def test_follow_seeds_reach_grows_while_missing():
+    cents = [[c(0)], [], [], [], [], [c(130)]]  # gone for 4 frames, back 130 px away (reach 100 at first)
+    ids = follow_seeds(cents, 0, {0: (0, c(0))}, max_dist=100, max_gap=3)
+    assert ids[5] == [0]
+
+
+def test_reseeding_replaces_pairings_and_remembers_clicks(job):
+    out, _ = job
+    seeds = [Seed(time=0.5, x=0.25, y=0.5), Seed(time=0.5, x=0.75, y=0.5)]
+    pipeline.run_from_alignment(out / "alignment.json", out, debug=False, comparison_seeds=seeds)
+    d = Dancers.model_validate_json((out / "dancers.json").read_text())
+    assert d.comparison.seeds == seeds and d.reference.seeds == [] and d.comparison.max_people == 2
+    assert [(p.reference, p.comparison) for p in d.pairs] == [(0, 0), (0, 1)]  # re-scored with the new dancers
+    # a later re-score without new clicks keeps them
+    pipeline.run_from_alignment(out / "alignment.json", out, debug=False, pairs=[(0, 1)])
+    d = Dancers.model_validate_json((out / "dancers.json").read_text())
+    assert d.comparison.seeds == seeds
+    # [] returns to automatic tracking
+    pipeline.run_from_alignment(out / "alignment.json", out, debug=False, comparison_seeds=[])
+    assert Dancers.model_validate_json((out / "dancers.json").read_text()).comparison.seeds == []
+
+
+def test_failed_reseed_leaves_earlier_results(job, monkeypatch):
+    out, _ = job
+    before = (out / "dancers.json").read_text()
+
+    def boom(*a, **kw):
+        raise ValueError("No one was found where you clicked for dancer 1.")
+
+    monkeypatch.setattr(pipeline, "extract_poses", boom)
+    with pytest.raises(ValueError):
+        pipeline.run_from_alignment(out / "alignment.json", out, debug=False,
+                                    comparison_seeds=[Seed(time=0, x=0.5, y=0.5)])
+    assert (out / "dancers.json").read_text() == before and (out / "pairs" / "0-1" / "results.json").exists()
+
+
+def test_seeds_endpoint(client, monkeypatch):
+    calls = []
+
+    def fake_run(alignment, out, params, debug, progress, **kw):
+        calls.append(kw)
+        if kw["comparison_seeds"] and kw["comparison_seeds"][0].x > 0.9:
+            raise ValueError("No one was found where you clicked for dancer 1.")
+
+    monkeypatch.setattr(app_mod, "run_from_alignment", fake_run)
+
+    def wait():
+        for _ in range(200):
+            s = client.get("/api/jobs/abc123").json()
+            if s["status"] in ("done", "error"):
+                return s
+            time.sleep(0.01)
+
+    body = {"comparison": [{"time": 1.0, "x": 0.2, "y": 0.5}, {"time": 1.0, "x": 0.7, "y": 0.5}]}
+    assert client.put("/api/jobs/abc123/seeds", json=body).status_code == 200
+    s = wait()
+    assert s["status"] == "done" and s["error"] is None
+    assert calls[0]["reference_seeds"] is None and len(calls[0]["comparison_seeds"]) == 2
+    # a click nobody is under: finishes "done" (results intact) with the reason
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison": [{"time": 1, "x": 0.95, "y": 0.5}]}).status_code == 200
+    s = wait()
+    assert s["status"] == "done" and "clicked" in s["error"]
+
+
+def test_seeds_endpoint_validation(client):
+    ok = {"time": 1.0, "x": 0.5, "y": 0.5}
+    assert client.put("/api/jobs/abc123/seeds", json={}).status_code == 422
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison": [{**ok, "x": 1.5}]}).status_code == 422
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison": [ok] * 9}).status_code == 422
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison": [{**ok, "time": 99}]}).status_code == 422
+
+
+def test_duplicate_detection_of_one_person_is_dropped():
+    from dancecv.pose import drop_duplicates
+
+    def torso_person(x, conf):
+        kp = np.full((N_LANDMARKS, 3), np.nan, dtype=np.float32)
+        kp[[11, 12]] = [[x, 100, conf], [x + 10, 100, conf]]
+        kp[[23, 24]] = [[x, 300, conf], [x + 10, 300, conf]]  # torso 200 px long
+        return kp, kp
+
+    frame = [torso_person(300, 0.7), torso_person(340, 0.9), torso_person(700, 0.8)]  # first two: one person
+    kept = drop_duplicates(frame)
+    assert len(kept) == 2
+    assert sorted(float(k[0][11, 0]) for k in kept) == [340.0, 700.0]  # the more confident of the pair stays
+
+
+def test_a_missed_dancer_is_not_replaced_by_the_neighbour():
+    T = 30
+    dets = []
+    for t in range(T):
+        frame = [(person(150), person(150)), (person(300), person(300))]  # clicked dancer, unclicked neighbour 150 px away
+        if 10 <= t < 15:
+            frame = frame[1:]  # the clicked dancer is not detected for a few frames
+        dets.append(frame)
+    kp, _ = _build_tracks(dets, 800, 600, max_people=1, fps=30, times=np.arange(T) / 30,
+                          seeds=[Seed(time=0, x=150 / 800, y=200 / 600)])
+    assert kp.shape[1] == 1
+    assert np.isnan(kp[10:15, 0, 11, 0]).all()  # missing, not the neighbour
+    assert (kp[[0, 9, 15, 29], 0, 11, 0] == 150).all()

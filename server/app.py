@@ -28,7 +28,7 @@ from pydantic import BaseModel
 from dancecv import calibration
 from dancecv.alignment.audio import align as align_videos
 from dancecv.config import MAX_DANCERS, MAX_UPLOAD_MB, MAX_VIDEO_SECONDS, MIN_VIDEO_SECONDS, REPO_ROOT, Params
-from dancecv.contract import Alignment, Dancers, FreestyleMarks, pair_key, save_alignment
+from dancecv.contract import Alignment, Dancers, FreestyleMarks, Seed, pair_key, save_alignment
 from dancecv.pipeline import load_dancers, load_freestyle_marks, pair_dir, run_from_alignment
 
 JOBS_DIR = REPO_ROOT / "outputs" / "jobs"
@@ -430,6 +430,48 @@ def create_pair(job_id: str, body: PairRequest) -> dict:
     _set(job_id, status="scoring", progress=0.5, error=None)
     threading.Thread(target=_score_new_pair, args=(job_id, body.reference, body.comparison), daemon=True).start()
     return {"job_id": job_id, "pair": key, "started": True}
+
+
+class SeedsRequest(BaseModel):
+    """Clicks that pick the dancers of a video. Omit a video to leave it as it is; [] = automatic again."""
+
+    reference: Optional[list[Seed]] = None
+    comparison: Optional[list[Seed]] = None
+
+
+def _reseed(job_id: str, body: SeedsRequest) -> None:
+    try:
+        out = _job_dir(job_id)
+        alignment = out / "alignment.json"
+        if not alignment.exists():
+            save_alignment(Alignment.model_validate(_results(job_id)["alignment"]), alignment)
+        run_from_alignment(alignment, out, Params(), debug=False, progress=_progress(job_id),
+                           reference_seeds=body.reference, comparison_seeds=body.comparison)
+        _set(job_id, status="done", progress=1.0, detail=None)
+    except Exception as e:  # nothing was overwritten: the earlier results stay valid, so say what went wrong
+        traceback.print_exc()
+        _set(job_id, status="done", progress=1.0, detail=None, error=_error_message(e))
+
+
+@app.put("/api/jobs/{job_id}/seeds")
+def put_seeds(job_id: str, body: SeedsRequest) -> dict:
+    """Pick the dancers by clicking on them: tracking restarts from the clicks (poses are detected once and
+    cached, so this takes seconds) and every pairing is re-scored. Poll the job status; if it finishes
+    "done" with an `error`, the clicks were not usable and the earlier results are unchanged."""
+    res = _results(job_id)
+    if body.reference is None and body.comparison is None:
+        raise HTTPException(422, "Give clicks for the reference and/or the comparison video.")
+    if _get(job_id).status not in ("done", "error"):
+        raise HTTPException(409, "the job is still being processed")
+    duration = len(res["frames"]["t"]) / res["fps"]
+    for name, seeds in (("reference", body.reference), ("comparison", body.comparison)):
+        if seeds is not None and len(seeds) > MAX_DANCERS:
+            raise HTTPException(422, f"The {name} video can have up to {MAX_DANCERS} dancers.")
+        if any(sd.time > duration + 1e-6 for sd in seeds or []):
+            raise HTTPException(422, f"A click is past the end of the clip ({duration:.1f} s).")
+    _set(job_id, status="pose", progress=0.5, error=None, detail="Following the dancers you picked")
+    threading.Thread(target=_reseed, args=(job_id, body), daemon=True).start()
+    return {"job_id": job_id}
 
 
 # --------------------------------------------------------------------------------------
