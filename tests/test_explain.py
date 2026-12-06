@@ -2,11 +2,12 @@
 import numpy as np
 import pytest
 
+from dancecv import pipeline
 from dancecv.config import Params
-from dancecv.explain import Explainer, direction_word, frames_flagged_pct, limb_label
+from dancecv.explain import Explainer, direction_word, limb_label
 from dancecv.normalize import J, JOINT_NAMES, mirror
 from dancecv.scoring import score_with_mirroring
-from dancecv.segments import RawSegment, find_segments
+from dancecv.segments import RawSegment
 
 FPS = 30.0
 T = 300
@@ -45,13 +46,9 @@ def dancer(T: int = T, seed: int = 0) -> np.ndarray:
 
 
 def analyse(ref, comp, confidence=1.0, params=None):
-    params = params or Params()
-    decision = score_with_mirroring(ref, comp, FPS, params)
-    segs, _ = find_segments(decision.series.score, decision.series.part_scores, FPS, params)
-    ex = Explainer(ref, comp, decision, FPS, params, confidence)
-    seg_expl = [ex.segment(g) for g in segs]
-    overall = ex.overall(seg_expl, frames_flagged_pct(decision.series.score, segs), decision.series.mean())
-    return decision, segs, seg_expl, overall
+    """The pipeline's analysis (global shift removal, freestyle, segments, explanations)."""
+    a = pipeline.analyse(ref, comp, FPS, params or Params(), alignment_confidence=confidence)
+    return a.decision, a.segs, a.seg_expl, a.explanation
 
 
 def kinds(reasons, severity=None):
@@ -164,13 +161,18 @@ def test_large_shift_beyond_one_second_is_found():
     assert timing and timing[0].evidence["shift_s"] == pytest.approx(1.5, abs=0.07)
 
 
-def test_global_offset_leads_the_summary():
+def test_global_offset_is_removed_and_noted_once():
     ref = dancer()
     comp = np.full_like(ref, np.nan)
     comp[21:] = ref[:-21]  # whole video 0.7 s late
-    _, _, _, overall = analyse(ref, comp)
-    assert overall.reasons[0].kind == "timing" and "Whole video late" in overall.reasons[0].title
-    assert "whole video late" in overall.summary
+    decision, segs, _, overall = analyse(ref, comp)
+    # Removed before scoring and reported once, as a note, not as a moment everywhere.
+    assert decision.center == 21 and decision.series.mean() > 95 and segs == []
+    shift = next(r for r in overall.reasons if "global_shift_s" in r.evidence)
+    assert shift.severity == "info"  # removed before scoring: a note, not a penalty
+    assert shift.kind == "timing" and shift.title == "Whole video late by 0.70 s"
+    assert shift.evidence["global_shift_s"] == pytest.approx(0.7) and shift.evidence["score_as_recorded"] < 80
+    assert "0.70 s late" in overall.summary and "removed before scoring" in overall.summary
     assert not [r for r in overall.reasons if r.kind == "limbs" and r.severity == "major"]
 
 
@@ -180,3 +182,189 @@ def test_helpers():
     assert direction_word(np.array([0.0, -1.0])) == "up"  # image y points down
     assert direction_word(np.array([-1.0, 1.0])) == "down-left"
     assert direction_word(np.array([np.nan, 1.0])) is None
+
+
+# ---- moments list every problem ------------------------------------------------------------------
+
+def reasons_in(segs, seg_expl, a, b):
+    return [r for e in covering(segs, seg_expl, a, b) for r in e.reasons]
+
+
+def fold_arm(pts, side, a, b):
+    """Upper arm hanging down, forearm folded up: a clearly wrong arm shape."""
+    out = pts.copy()
+    sh, el, wr = J[f"{side}_shoulder"], J[f"{side}_elbow"], J[f"{side}_wrist"]
+    out[a:b, el] = out[a:b, sh] + [0, 60]
+    out[a:b, wr] = out[a:b, el] + [0, -55]
+    return out
+
+
+def test_rushing_and_a_wrong_arm_are_both_reported():
+    ref = dancer()
+    comp = ref.copy()
+    comp[100:220] = ref[115:235]  # 0.5 s early here...
+    comp = fold_arm(comp, "l", 100, 220)  # ...and the left arm is wrong as well
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    found = reasons_in(segs, seg_expl, 110, 210)
+    timing = [r for r in found if r.kind == "timing" and r.severity == "major"]
+    limbs = [r for r in found if r.kind == "limbs" and r.severity == "major"]
+    assert timing and "early" in timing[0].title, [r.title for r in found]
+    assert limbs and "left" in limbs[0].detail.lower() and limbs[0].detail.startswith("Even at the right timing")
+
+
+def test_rushing_alone_reports_no_body_problem():
+    ref = dancer()
+    comp = ref.copy()
+    comp[100:220] = ref[115:235]
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    found = reasons_in(segs, seg_expl, 110, 210)
+    assert any(r.kind == "timing" and r.severity == "major" for r in found)
+    assert not [r for r in found if r.kind in ("limbs", "side_swap") and r.severity == "major"]
+
+
+def swap_sides_of(pts, chain, a, b):
+    """The dancer does the reference's right-limb move with the left limb and vice versa, mirrored
+    (reference lifts its right arm out to its side; the dancer lifts the left arm out to the other)."""
+    out = pts.copy()
+    flip = np.array([-1.0, 1.0])
+    root, mid, end = chain
+    for s, o in (("l", "r"), ("r", "l")):
+        seg1 = pts[a:b, J[f"{o}_{mid}"]] - pts[a:b, J[f"{o}_{root}"]]
+        seg2 = pts[a:b, J[f"{o}_{end}"]] - pts[a:b, J[f"{o}_{mid}"]]
+        out[a:b, J[f"{s}_{mid}"]] = pts[a:b, J[f"{s}_{root}"]] + seg1 * flip
+        out[a:b, J[f"{s}_{end}"]] = out[a:b, J[f"{s}_{mid}"]] + seg2 * flip
+    return out
+
+
+def one_sided(pts, chain, side, a, b):
+    """A move done with one limb only: it swings out and up to its side; the other hangs down."""
+    out = pts.copy()
+    root, mid, end = chain
+    t = np.arange(b - a) / FPS
+    out_dir = 1.0 if side == "l" else -1.0  # the dancer's left appears on screen right
+    ang = -np.pi / 2 + out_dir * (np.pi / 3 + 0.4 * np.sin(2 * np.pi * 0.7 * t))  # from straight up, tilted out
+    other = "r" if side == "l" else "l"
+    for s, direction in ((side, np.stack([np.cos(ang), np.sin(ang)], 1) if out_dir > 0 else
+                          np.stack([-np.cos(np.pi - ang), np.sin(ang)], 1)),
+                         (other, np.tile([0.0, 1.0], (b - a, 1)))):
+        out[a:b, J[f"{s}_{mid}"]] = out[a:b, J[f"{s}_{root}"]] + 60 * direction
+        out[a:b, J[f"{s}_{end}"]] = out[a:b, J[f"{s}_{mid}"]] + 55 * direction
+    return out
+
+
+@pytest.mark.parametrize("group,joints", [("arm", ("shoulder", "elbow", "wrist")), ("leg", ("hip", "knee", "ankle"))])
+def test_swapped_limbs_are_named(group, joints):
+    ref = one_sided(dancer(), joints, "r", 100, 200)  # the reference does this move with its right limb
+    comp = swap_sides_of(ref, joints, 100, 200)  # the dancer with the left
+    decision, segs, seg_expl, overall = analyse(ref, comp)
+    assert not decision.mirrored
+    found = reasons_in(segs, seg_expl, 110, 190)
+    swaps = [r for r in found if r.kind == "side_swap"]
+    assert swaps and {r.evidence["group"] for r in swaps} == {group}, [r.title for r in found]
+    assert swaps[0].title == f"{group.capitalize()}s swapped" and swaps[0].severity == "major"
+    assert swaps[0].evidence["err_swapped_deg"] < swaps[0].evidence["err_deg"]
+    assert (swaps[0].evidence["expected_side"], swaps[0].evidence["used_side"]) == ("right", "left")
+    assert not any(r.kind == "mirroring" for r in found)
+    assert any(r.kind == "side_swap" and r.evidence["group"] == group for r in overall.reasons)
+
+
+def test_frozen_arms_are_reported_as_missing_movement():
+    ref = dancer()
+    comp = ref.copy()
+    comp[100:200, :, :] = comp[100]  # holds one pose for 3.3 s
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    found = reasons_in(segs, seg_expl, 110, 190)
+    move = [r for r in found if r.kind == "movement"]
+    assert move and move[0].evidence["speed_ratio"] < 0.15 and "barely move" in move[0].title
+
+
+def test_whole_video_notes_are_not_repeated_per_moment():
+    ref = dancer()
+    _, segs, seg_expl, overall = analyse(ref, fold_arm(ref, "l", 100, 200), confidence=0.2)
+    assert segs
+    assert not [r for e in seg_expl for r in e.reasons if r.kind == "alignment_confidence"]
+    assert any(r.kind == "alignment_confidence" for r in overall.reasons)
+
+
+# ---- shape: feet together vs apart ---------------------------------------------------------------
+
+def set_stance(pts, half_angle_deg, a, b):
+    """Feet placed `half_angle_deg` either side of straight down from the middle of the hips
+    (0 = feet together), knees halfway, so the angle between the legs is 2 x half_angle_deg."""
+    out = pts.copy()
+    th = np.radians(half_angle_deg)
+    mid = (out[a:b, J["l_hip"]] + out[a:b, J["r_hip"]]) / 2
+    for s, sign in (("l", 1.0), ("r", -1.0)):  # dancer's left on screen right
+        out[a:b, J[f"{s}_ankle"]] = mid + 160 * np.array([sign * np.sin(th), np.cos(th)])
+        out[a:b, J[f"{s}_knee"]] = (out[a:b, J[f"{s}_hip"]] + out[a:b, J[f"{s}_ankle"]]) / 2
+    return out
+
+
+@pytest.mark.parametrize("ref_half,comp_half,title", [(1, 14, "Bring your feet together"),
+                                                      (14, 1, "Step your feet apart")])
+def test_feet_together_vs_apart_is_flagged_and_named(ref_half, comp_half, title):
+    base = set_stance(dancer(), ref_half, 0, T)
+    ref, comp = base, set_stance(base, comp_half, 100, 200)
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    found = reasons_in(segs, seg_expl, 110, 190)
+    shape = [r for r in found if r.kind == "shape"]
+    assert shape and shape[0].title == title and shape[0].severity == "major", [r.title for r in found]
+    assert abs(shape[0].evidence["yours"] - 2 * comp_half) <= 3
+
+
+def test_stance_is_seen_with_one_leg_untracked():
+    ref = set_stance(dancer(), 1, 0, T)
+    ref[:, [J["r_knee"]]] = np.nan  # baggy trousers: knee lost, ankles still found
+    comp = set_stance(ref, 14, 100, 200)
+    comp[:, J["r_knee"]] = comp[:, J["r_hip"]] + (comp[:, J["r_ankle"]] - comp[:, J["r_hip"]]) / 2
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    assert any(r.kind == "shape" for r in reasons_in(segs, seg_expl, 110, 190))
+
+
+def test_same_stance_mirrored_is_not_a_shape_problem():
+    ref = set_stance(dancer(), 12, 0, T)
+    decision, segs, seg_expl, _ = analyse(ref, mirror(ref))
+    assert decision.mirrored and not [r for e in seg_expl for r in e.reasons if r.kind == "shape"]
+
+
+def hands_meet(pts, a, b):
+    """Both wrists brought to the middle of the chest (elbows out), like a clap."""
+    out = pts.copy()
+    chest = (out[a:b, J["l_shoulder"]] + out[a:b, J["r_shoulder"]]) / 2 + [0, 40]
+    for s, sign in (("l", 1.0), ("r", -1.0)):
+        out[a:b, J[f"{s}_wrist"]] = chest + [sign * 5, 0]
+        out[a:b, J[f"{s}_elbow"]] = (out[a:b, J[f"{s}_shoulder"]] + out[a:b, J[f"{s}_wrist"]]) / 2 + [sign * 35, 20]
+    return out
+
+
+def turn_side_on(pts, a, b):
+    """Shoulders and hips narrowed to a third of their width: turned to the side."""
+    out = pts.copy()
+    for l, r in (("l_shoulder", "r_shoulder"), ("l_hip", "r_hip")):
+        mid = (out[a:b, J[l]] + out[a:b, J[r]]) / 2
+        for j in (l, r):
+            out[a:b, J[j]] = mid + (out[a:b, J[j]] - mid) / 3
+    return out
+
+
+def test_hands_together_vs_apart_is_named():
+    ref = hands_meet(dancer(), 100, 200)  # the reference claps here, the dancer doesn't
+    _, segs, seg_expl, _ = analyse(ref, dancer())
+    shape = [r for r in reasons_in(segs, seg_expl, 110, 190) if r.kind == "shape" and r.evidence["feature"] == "hands"]
+    assert shape and shape[0].title == "Bring your hands together" and shape[0].evidence["reference_words"] == "together"
+
+
+def test_turned_to_the_side_is_named():
+    ref = dancer()
+    comp = turn_side_on(ref, 100, 200)
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    shape = [r for r in reasons_in(segs, seg_expl, 110, 190) if r.kind == "shape" and r.evidence["feature"] == "facing"]
+    assert shape and shape[0].title == "Face the camera" and shape[0].evidence["yours_words"] == "side-on"
+
+
+def test_shapes_alone_flag_a_moment():
+    # Arms and legs moving exactly like the reference, only the feet are apart for 0.6 s.
+    ref = set_stance(dancer(), 1, 0, T)
+    comp = set_stance(ref, 9, 100, 118)
+    _, segs, seg_expl, _ = analyse(ref, comp)
+    assert any(r.kind == "shape" for r in reasons_in(segs, seg_expl, 100, 118))

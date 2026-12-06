@@ -1,7 +1,7 @@
 """Fit score bands and the flag threshold to the human-rated calibration set.
 
-Ratings come from the "Rate this comparison" panel in the web app (saved to calibration/labels.json),
-or from the command line for pairs scored offline with run_pipeline.py.
+Ratings are added here with --add (saved to calibration/labels.json), for any results.json: a run
+from run_pipeline.py or a web-app job (outputs/jobs/<id>/results.json).
 
 Examples:
   python calibrate.py                                   # fit, print report, write calibration/thresholds.json
@@ -64,7 +64,7 @@ def report(t: dict) -> None:
         for r in ft["sweep"]:
             print(f"  {r['flag_threshold']:3d}: precision {r['precision']}  recall {r['recall']}  F1 {r['f1']}")
     else:
-        print("\nFlag threshold: no rater-marked moments yet (mark them in the web app's rating panel)")
+        print("\nFlag threshold: no rater-marked moments yet (add moments to a pair in calibration/labels.json)")
 
 
 def main() -> None:

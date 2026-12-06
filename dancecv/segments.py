@@ -7,6 +7,7 @@ import numpy as np
 
 from dancecv.config import Params
 from dancecv.contract import BODY_PARTS
+from dancecv.shapes import SHAPES
 
 
 @dataclass
@@ -57,8 +58,18 @@ def severity_label(sev: float) -> str:
 def find_segments(score: np.ndarray, part_scores: dict[str, np.ndarray], fps: float,
                   params: Params) -> tuple[list[RawSegment], np.ndarray]:
     """Return (segments, smoothed score)."""
-    smooth = nan_smooth(score, max(1, int(round(params.smooth_s * fps))))
+    win = max(1, int(round(params.smooth_s * fps)))
+    smooth = nan_smooth(score, win)
     below = np.isfinite(smooth) & (smooth < params.flag_threshold)
+    # A single body part far off for a sustained stretch is flagged too.
+    for p, ps in part_scores.items():
+        thr, min_s = ((params.shape_flag_threshold, params.shape_flag_min_s) if p in SHAPES
+                      else (params.part_flag_threshold, params.part_flag_min_s))
+        sm = nan_smooth(ps, win)
+        bad = np.isfinite(sm) & np.isfinite(score) & (sm < thr)
+        for a, b in runs(bad):
+            if b - a >= int(round(min_s * fps)):
+                below[a:b] = True
     rs = merge_runs(runs(below), int(round(params.merge_gap_s * fps)))
     min_len = int(round(params.min_segment_s * fps))
 
@@ -69,7 +80,10 @@ def find_segments(score: np.ndarray, part_scores: dict[str, np.ndarray], fps: fl
         mean = float(np.nanmean(score[a:b]))
         sev = float(np.clip((params.flag_threshold - mean) / params.flag_threshold, 0.0, 1.0))
         part_means = {p: float(np.nanmean(part_scores[p][a:b])) for p in BODY_PARTS
-                      if np.isfinite(part_scores[p][a:b]).any()}
+                      if p in part_scores and np.isfinite(part_scores[p][a:b]).any()}  # older results lack some
+        if part_means:  # one part far off counts too, at most "medium" on its own
+            worst_part = min(part_means.values())
+            sev = max(sev, 0.3 * float(np.clip(1 - worst_part / params.part_flag_threshold, 0.0, 1.0)))
         ranked = sorted(part_means, key=part_means.get)
         worst = [p for p in ranked if part_means[p] < params.flag_threshold][:2] or ranked[:1]
         segs.append(RawSegment(a, b, mean, sev, severity_label(sev), worst))

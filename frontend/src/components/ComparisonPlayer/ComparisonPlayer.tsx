@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Pause, Play } from 'lucide-react'
 import type { Calibration, Poses, Results, Segment } from '../../types'
 import { LEVEL_COLOR, LEVEL_LABEL } from '../../syncColor'
 import { RATING_LABEL, RATING_STYLE, verdict } from '../../calibration'
-import AnnotationPanel from '../explain/AnnotationPanel'
-import CoachingPanel, { MomentCoaching } from '../explain/Coaching'
+import { MomentCoaching } from '../explain/Coaching'
+import CoachPanel from '../explain/CoachPanel'
 import { useCoaching } from '../explain/useCoaching'
 import FreestylePanel from '../explain/FreestylePanel'
+import WholeVideoNotes from '../explain/WholeVideoNotes'
 import ScoreExplanation from '../explain/ScoreExplanation'
 import SegmentDetail from '../explain/SegmentDetail'
 import PoseOverlay from '../pose/PoseOverlay'
@@ -14,6 +16,9 @@ import { buildSyncTrack } from './syncTrack'
 import SegmentList from './SegmentList'
 import Timeline from './Timeline'
 import { useSyncedVideos } from './useSyncedVideos'
+import { formatTime } from '../../format'
+
+type Tab = 'coach' | 'moments' | 'score' | 'more'
 
 interface Props {
   jobId: string
@@ -33,6 +38,7 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
   const [mirrorComp, setMirrorComp] = useState(results.mirrored.global)
   const [audio, setAudio] = useState<'reference' | 'comparison'>('reference')
   const [showPoses, setShowPoses] = useState(true)
+  const [tab, setTab] = useState<Tab>('coach')
   const [selected, setSelected] = useState<number | null>(results.segments.length ? 0 : null)
   // Re-scoring can change the segments: fall back to none if the selection no longer exists.
   const selectedSegment = selected === null ? null : results.segments[selected] ?? null
@@ -46,7 +52,7 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
   // Space toggles play/pause.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || (e.target as HTMLElement).tagName === 'INPUT') return
+      if (e.code !== 'Space' || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes((e.target as HTMLElement).tagName)) return
       e.preventDefault()
       if (playing) pause()
       else play()
@@ -60,124 +66,171 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
     seek(s.start)
   }
 
-  const videoBox = 'relative overflow-hidden rounded-xl bg-black transition-shadow duration-150'
-  const glow = { boxShadow: `0 0 0 4px ${color}, 0 0 28px 2px ${color}66` }
+  const videoBox = 'relative overflow-hidden rounded-xl bg-stage transition-shadow duration-150'
+  const glow = { boxShadow: `0 0 0 3px ${color}, 0 0 24px 1px ${color}55` }
+  const videoH = 'h-[min(52vh,560px)] w-full object-contain'
+  const tabs: { id: Tab; label: string; count?: number }[] = [
+    { id: 'coach', label: 'Coach' },
+    { id: 'moments', label: 'Moments', count: results.segments.length },
+    { id: 'score', label: 'Score' },
+    { id: 'more', label: 'More' },
+  ]
+  const chip = 'rounded-full px-2.5 py-0.5 text-xs font-medium'
 
   return (
-    <div className="space-y-5">
-      <header className="flex flex-wrap items-center gap-4">
-        <div>
-          <div className="text-xs uppercase tracking-wide text-zinc-500">Overall</div>
-          <div className="text-4xl font-semibold tabular-nums">
-            {results.overall_score === null ? '—' : Math.round(results.overall_score)}
-            <span className="text-lg text-zinc-500">/100</span>
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_440px]">
+      {/* Left: the videos and timeline, always in view. */}
+      <div className="min-w-0 space-y-4">
+        <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex items-baseline gap-1">
+            <span className="font-display text-4xl font-extrabold tracking-[-1.5px] tabular-nums">
+              {results.overall_score === null ? '—' : Math.round(results.overall_score)}
+            </span>
+            <span className="text-sm text-slate-400">/100</span>
           </div>
-          {results.overall_score_with_freestyle != null && (
-            <div className="text-xs text-violet-300">
-              {Math.round(results.overall_score_with_freestyle)} with freestyle included
+          <div className="flex flex-wrap items-center gap-1.5">
+            {rating && (
+              <span className={`${chip} ring-1 ${RATING_STYLE[rating]}`}>{RATING_LABEL[rating]}</span>
+            )}
+            {results.global_shift_s != null && (
+              <span className={`${chip} cursor-help bg-brand-soft text-brand`}
+                title={`The whole video is ${Math.abs(results.global_shift_s).toFixed(2)} s ${results.global_shift_s > 0 ? 'late' : 'early'}. `
+                  + 'This constant shift is removed before scoring'
+                  + (results.overall_score_as_recorded != null
+                    ? ` (score as recorded: ${Math.round(results.overall_score_as_recorded)})` : '') + '.'}>
+                ⏱ {Math.abs(results.global_shift_s).toFixed(2)} s {results.global_shift_s > 0 ? 'late' : 'early'} overall
+              </span>
+            )}
+            {results.overall_score_with_freestyle != null && (
+              <span className={`${chip} bg-brand/15 text-brand`}>
+                {Math.round(results.overall_score_with_freestyle)} with freestyle
+              </span>
+            )}
+            {results.mirrored.global && <span className={`${chip} bg-slate-100 text-slate-600`}>Mirrored</span>}
+            {results.alignment.warnings?.length ? (
+              <span className={`${chip} cursor-help bg-amber-500/15 text-amber-700`}
+                title={results.alignment.warnings.join('\n')}>
+                ⚠ {results.alignment.warnings.length} alignment note{results.alignment.warnings.length > 1 ? 's' : ''}
+              </span>
+            ) : null}
+          </div>
+          <div className="ml-auto text-right text-xs text-slate-400">
+            <button onClick={() => setTab('moments')} className="hover:text-ink">
+              {results.segments.length} moment{results.segments.length === 1 ? '' : 's'} to fix
+            </button>
+          </div>
+        </header>
+
+        <div className="grid grid-cols-2 gap-3">
+          <figure className="space-y-1.5">
+            <div className={videoBox} style={glow}>
+              <video ref={refVideo} src={referenceUrl} muted={audio !== 'reference'} playsInline preload="auto"
+                className={videoH} />
+              {poses && showPoses && (
+                <PoseOverlay poses={poses} results={results} which="reference" frame={frame} flipped={false} />
+              )}
             </div>
-          )}
+            <figcaption className="text-xs text-slate-400">Reference</figcaption>
+          </figure>
+          <figure className="space-y-1.5">
+            <div className={videoBox} style={glow}>
+              <video ref={compVideo} src={comparisonUrl} muted={audio !== 'comparison'} playsInline preload="auto"
+                className={videoH} style={mirrorComp ? { transform: 'scaleX(-1)' } : undefined} />
+              {poses && showPoses && (
+                <PoseOverlay poses={poses} results={results} which="comparison" frame={frame} flipped={mirrorComp} />
+              )}
+            </div>
+            <figcaption className="flex items-center justify-between text-xs text-slate-400">
+              You
+              <span className="rounded-full px-2 py-0.5 font-medium text-white transition-colors"
+                style={{ backgroundColor: color }} title="How in sync you are at this moment">
+                {LEVEL_LABEL[level]}
+              </span>
+            </figcaption>
+          </figure>
         </div>
-        <div
-          className="rounded-full px-3 py-1 text-sm font-medium text-zinc-950 transition-colors"
-          style={{ backgroundColor: color }}
-        >
-          {LEVEL_LABEL[level]}
-        </div>
-        {rating && (
-          <div className={`rounded-full px-3 py-1 text-sm font-medium ring-1 ${RATING_STYLE[rating]}`}
-            title={calibration?.provisional ? 'Provisional calibration: see "Why this score"' : undefined}>
-            {RATING_LABEL[rating]}{calibration?.provisional ? '*' : ''}
-          </div>
-        )}
-        {results.mirrored.global && (
-          <div className="rounded-full bg-zinc-800 px-3 py-1 text-sm text-zinc-300">Mirrored dance detected</div>
-        )}
-        <div className="ml-auto text-right text-xs text-zinc-500">
-          {results.segments.length} out-of-sync moment{results.segments.length === 1 ? '' : 's'}
-          <br />
-          audio offset {results.alignment.offset_seconds.toFixed(2)}s
-        </div>
-      </header>
 
-      <div className="grid grid-cols-2 gap-4">
-        <figure className="space-y-2">
-          <div className={videoBox} style={glow}>
-            <video ref={refVideo} src={referenceUrl} muted={audio !== 'reference'} playsInline preload="auto"
-              className="h-[62vh] w-full object-contain" />
-            {poses && showPoses && (
-              <PoseOverlay poses={poses} results={results} which="reference" frame={frame} flipped={false} />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button onClick={playing ? pause : play} aria-label={playing ? 'Pause' : 'Play'}
+            className="grid size-10 place-items-center rounded-full bg-brand text-white transition-transform hover:scale-105">
+            {playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="translate-x-px" />}
+          </button>
+          <span className="text-sm tabular-nums text-slate-500">
+            {formatTime(time)} <span className="text-slate-400">/ {formatTime(duration)}</span>
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+            <label className="flex items-center gap-1.5">
+              Sound
+              <select value={audio} onChange={(e) => setAudio(e.target.value as typeof audio)}
+                className="rounded-md bg-slate-100 px-1.5 py-0.5">
+                <option value="reference">Reference</option>
+                <option value="comparison">You</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={mirrorComp} onChange={(e) => setMirrorComp(e.target.checked)} />
+              Mirror
+            </label>
+            {poses && (
+              <label className="flex items-center gap-1.5"
+                title="Limbs coloured by match: green ok, amber off, red wrong">
+                <input type="checkbox" checked={showPoses} onChange={(e) => setShowPoses(e.target.checked)} />
+                Skeletons
+              </label>
             )}
           </div>
-          <figcaption className="text-sm text-zinc-400">Reference</figcaption>
-        </figure>
-        <figure className="space-y-2">
-          <div className={videoBox} style={glow}>
-            <video ref={compVideo} src={comparisonUrl} muted={audio !== 'comparison'} playsInline preload="auto"
-              className="h-[62vh] w-full object-contain" style={mirrorComp ? { transform: 'scaleX(-1)' } : undefined} />
-            {poses && showPoses && (
-              <PoseOverlay poses={poses} results={results} which="comparison" frame={frame} flipped={mirrorComp} />
-            )}
-          </div>
-          <figcaption className="text-sm text-zinc-400">Comparison</figcaption>
-        </figure>
-      </div>
+        </div>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <button onClick={playing ? pause : play}
-          className="w-24 rounded-lg bg-zinc-100 px-4 py-2 font-medium text-zinc-900">
-          {playing ? 'Pause' : 'Play'}
-        </button>
-        <label className="flex items-center gap-2 text-sm text-zinc-300">
-          Sound
-          <select value={audio} onChange={(e) => setAudio(e.target.value as typeof audio)}
-            className="rounded-md bg-zinc-800 px-2 py-1">
-            <option value="reference">Reference</option>
-            <option value="comparison">Comparison</option>
-          </select>
-        </label>
-        <label className="flex items-center gap-2 text-sm text-zinc-300">
-          <input type="checkbox" checked={mirrorComp} onChange={(e) => setMirrorComp(e.target.checked)} />
-          Mirror comparison
-        </label>
-        {poses && (
-          <label className="flex items-center gap-2 text-sm text-zinc-300">
-            <input type="checkbox" checked={showPoses} onChange={(e) => setShowPoses(e.target.checked)} />
-            Show skeletons
-            <span className="text-xs text-zinc-500">(limbs coloured by match: green ok, amber off, red wrong)</span>
-          </label>
-        )}
-      </div>
-
-      <div className="space-y-2">
         <Timeline track={track} fps={results.fps} duration={duration} time={time}
           segments={results.segments} freestyle={results.freestyle_segments} onSeek={seek} />
-        <PartHeatmap results={results} duration={duration} time={time} selected={selectedSegment} onSeek={seek} />
+        <details className="group rounded-xl border border-line px-3 py-2">
+          <summary className="cursor-pointer select-none text-xs text-slate-500 hover:text-ink">
+            Body parts over time <span className="text-slate-400">: which limb was off, and when</span>
+          </summary>
+          <div className="pt-2">
+            <PartHeatmap results={results} duration={duration} time={time} selected={selectedSegment} onSeek={seek} />
+          </div>
+        </details>
       </div>
 
-      <ScoreExplanation results={results} calibration={calibration} />
+      {/* Right: one panel, one thing at a time. Tabs stay mounted so the chat survives switching. */}
+      <aside className="flex h-[80vh] min-w-0 flex-col overflow-hidden rounded-[14px] border border-line bg-white shadow-[0_3px_6px_#27244108] lg:sticky lg:top-4 lg:h-[calc(100vh-6rem)]">
+        <nav className="m-3 mb-0 flex shrink-0 gap-1 rounded-[7px] border border-[#eeeff4] bg-[#f4f5f8] p-[3px]" role="tablist">
+          {tabs.map((t) => (
+            <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2 py-2 text-xs transition-colors ${
+                tab === t.id ? 'bg-white font-medium text-[#595069] shadow-[0_1px_4px_#24293812]' : 'text-[#858b9a] hover:text-ink'}`}>
+              {t.label}
+              {t.count ? <span className="rounded-full bg-red-500/20 px-1.5 text-[10px] tabular-nums text-red-700">{t.count}</span> : null}
+            </button>
+          ))}
+        </nav>
 
-      <CoachingPanel coaching={coaching} />
+        <div className="@container min-h-0 flex-1" hidden={tab !== 'coach'}>
+          <CoachPanel jobId={jobId} results={results} coaching={coaching} time={time} onSeek={seek} />
+        </div>
 
-      <FreestylePanel jobId={jobId} results={results} time={time} duration={duration} onSeek={seek}
-        onRescored={onRescored} />
-
-      <section className="grid gap-4 lg:grid-cols-[16rem_1fr]">
-        <div className="space-y-2">
-          <h2 className="text-sm font-medium text-zinc-300">Out-of-sync moments</h2>
+        <div className="@container min-h-0 flex-1 space-y-4 overflow-y-auto p-4" hidden={tab !== 'moments'}>
+          <WholeVideoNotes results={results} />
           <SegmentList segments={results.segments} activeIndex={activeSegment} selectedIndex={selected}
             onSelect={selectSegment} />
+          {selectedSegment && selected !== null && (
+            <SegmentDetail key={selected} coach={<MomentCoaching coaching={coaching} moment={selected + 1} />}
+              results={results} poses={poses} segment={selectedSegment} index={selected} onSeek={seek}
+              onPrev={selected > 0 ? () => selectSegment(results.segments[selected - 1]) : undefined}
+              onNext={selected < results.segments.length - 1 ? () => selectSegment(results.segments[selected + 1]) : undefined} />
+          )}
         </div>
-        {selectedSegment && selected !== null && (
-          <SegmentDetail key={selected} coach={<MomentCoaching coaching={coaching} moment={selected + 1} />}
-            results={results} poses={poses} segment={selectedSegment} index={selected} onSeek={seek}
-            onPrev={selected > 0 ? () => selectSegment(results.segments[selected - 1]) : undefined}
-            onNext={selected < results.segments.length - 1 ? () => selectSegment(results.segments[selected + 1]) : undefined} />
-        )}
-      </section>
 
-      <AnnotationPanel jobId={jobId} segments={results.segments} calibration={calibration} time={time}
-        duration={duration} onSeek={seek} />
+        <div className="@container min-h-0 flex-1 overflow-y-auto p-4" hidden={tab !== 'score'}>
+          <ScoreExplanation results={results} calibration={calibration} />
+        </div>
+
+        <div className="@container min-h-0 flex-1 space-y-4 overflow-y-auto p-4" hidden={tab !== 'more'}>
+          <FreestylePanel jobId={jobId} results={results} time={time} duration={duration} onSeek={seek}
+            onRescored={onRescored} />
+        </div>
+      </aside>
     </div>
   )
 }

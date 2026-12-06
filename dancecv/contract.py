@@ -1,6 +1,6 @@
-"""Data contracts shared between the alignment step (Wei), scoring (Christian) and the UI.
-
-CONTRACT.md is the human-readable version of this file; keep the two in sync.
+"""Data contracts shared between alignment, scoring and the UI: the single definition of
+alignment.json and results.json. frontend/src/types.ts mirrors these models for TypeScript
+(tests/test_contract_mirror.py fails if the two drift apart).
 """
 from __future__ import annotations
 
@@ -12,16 +12,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 # --------------------------------------------------------------------------------------
-# alignment.json  (output of Wei's step, input to pose/scoring)
+# alignment.json  (output of dancecv.alignment.audio, input to pose/scoring)
 # --------------------------------------------------------------------------------------
 class Alignment(BaseModel):
     """Timing alignment of a comparison video against a reference video.
 
-    Convention: comparison_time = reference_time + offset_seconds.
+    Convention: comparison_time = reference_time * comparison_time_scale + offset_seconds
+    (the scale is 1 unless the audio aligner corrected a playback-speed difference; then the
+    trimmed clips are already speed-corrected and line up frame N <-> frame N).
     Video paths are absolute, or relative to the directory containing alignment.json.
     """
 
-    model_config = ConfigDict(extra="allow")  # Wei may add extra debug fields
+    model_config = ConfigDict(extra="allow")  # tolerate extra debug fields
 
     reference_video: str
     comparison_video: str
@@ -31,6 +33,9 @@ class Alignment(BaseModel):
     reference_fps: float
     comparison_fps: float
     alignment_confidence: float = Field(ge=0.0, le=1.0)
+    comparison_time_scale: float = Field(default=1.0, gt=0.0)
+    warnings: list[str] = Field(default_factory=list)  # user-facing alignment caveats
+    aligner: Optional[str] = None  # "audio" (matched) or "fixed-offset" (given offset)
 
     # Optional: clips cut to the overlap and re-encoded at 30 fps, so frame N == frame N.
     reference_trimmed: Optional[str] = None
@@ -74,11 +79,14 @@ def save_alignment(alignment: Alignment, path: str | Path) -> None:
 # results.json  (output of pose/scoring, input to the UI)
 # All primary times are in trimmed-clip seconds (0 = overlap start).
 # --------------------------------------------------------------------------------------
-BodyPart = Literal["left_arm", "right_arm", "left_leg", "right_leg", "torso", "head"]
-BODY_PARTS: tuple[str, ...] = ("left_arm", "right_arm", "left_leg", "right_leg", "torso", "head")
+# The last three are body shapes (dancecv/shapes.py), scored like body parts.
+BodyPart = Literal["left_arm", "right_arm", "left_leg", "right_leg", "torso", "head", "stance", "hands", "facing"]
+BODY_PARTS: tuple[str, ...] = ("left_arm", "right_arm", "left_leg", "right_leg", "torso", "head", "stance", "hands",
+                               "facing")
 
 
-ReasonKind = Literal["limbs", "timing", "mirroring", "alignment_confidence", "pose_visibility", "freestyle"]
+ReasonKind = Literal["limbs", "shape", "timing", "mirroring", "side_swap", "movement", "alignment_confidence",
+                     "pose_visibility", "freestyle"]
 
 
 class Reason(BaseModel):
@@ -203,6 +211,9 @@ class Results(BaseModel):
     explanation: Optional[Explanation] = None
     freestyle_segments: list[FreestyleSpan] = Field(default_factory=list)
     overall_score_with_freestyle: Optional[float] = None  # score if nothing were excluded
+    # Whole-video time shift removed before scoring (+ = comparison late), and the score without removing it.
+    global_shift_s: Optional[float] = None
+    overall_score_as_recorded: Optional[float] = None
 
     def to_json(self) -> str:
         return self.model_dump_json(indent=2, by_alias=True)

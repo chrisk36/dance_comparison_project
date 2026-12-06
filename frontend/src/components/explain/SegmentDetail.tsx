@@ -6,6 +6,7 @@ import {
   normalise, NEUTRAL, type Joints,
 } from '../pose/skeleton'
 import ReasonList from './ReasonList'
+import { actionable } from './reasons'
 
 interface Props {
   results: Results
@@ -65,29 +66,29 @@ export default function SegmentDetail({ results, poses, segment, index, onPrev, 
   const compFrame = matchedCompFrame(results, frame)
   const lag = results.frames.lag_frames[frame]
   const frameScore = results.frames.score[frame]
-  const theta = { free: (results.params.theta_free_deg as number) ?? 15, max: (results.params.theta_max_deg as number) ?? 45 }
+  const theta = { free: results.params.theta_free_deg, max: results.params.theta_max_deg }
   const mirrored = results.mirrored.global
   const limbErrors = segment.limb_errors ?? []
+  const fixes = actionable(segment.reasons ?? []).filter((r) => r.kind !== 'pose_visibility').length
 
   return (
-    <section className="space-y-4 rounded-xl border border-zinc-800 p-4">
+    <section className="space-y-4 rounded-xl border border-line p-4">
       <header className="flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-medium text-zinc-200">
+        <h2 className="text-sm font-medium text-ink">
           Moment {index + 1}: {formatTime(segment.start)}–{formatTime(segment.end)}
         </h2>
-        <span className="text-xs text-zinc-500">
-          {segment.severity_label} severity · mean score {Math.round(segment.mean_score)}
-          {segment.median_lag_s ? ` · lag ${segment.median_lag_s > 0 ? '+' : ''}${segment.median_lag_s.toFixed(2)} s` : ''}
+        <span className="text-xs text-slate-400">
+          {segment.severity_label} · score {Math.round(segment.mean_score)}
         </span>
         <div className="ml-auto flex gap-1">
           <button disabled={!onPrev} onClick={onPrev}
-            className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs disabled:opacity-30">← Prev</button>
+            className="rounded-md bg-slate-100 px-2.5 py-1 text-xs disabled:opacity-30">← Prev</button>
           <button disabled={!onNext} onClick={onNext}
-            className="rounded-md bg-zinc-800 px-2.5 py-1 text-xs disabled:opacity-30">Next →</button>
+            className="rounded-md bg-slate-100 px-2.5 py-1 text-xs disabled:opacity-30">Next →</button>
         </div>
       </header>
 
-      <div className="grid gap-5 lg:grid-cols-[3fr_2fr]">
+      <div className="grid gap-5 @2xl:grid-cols-[3fr_2fr]">
         <div className="space-y-3">
           {poses ? (
             <>
@@ -98,27 +99,27 @@ export default function SegmentDetail({ results, poses, segment, index, onPrev, 
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <button onClick={() => setPlaying((p) => !p)}
-                  className="w-20 rounded-md bg-zinc-100 px-3 py-1 text-sm font-medium text-zinc-900">
+                  className="w-20 rounded-md bg-brand px-3 py-1 text-sm font-medium text-white">
                   {playing ? 'Pause' : 'Play'}
                 </button>
-                <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+                <label className="flex items-center gap-1.5 text-xs text-slate-500">
                   <input type="checkbox" checked={slow} onChange={(e) => setSlow(e.target.checked)} /> 0.5×
                 </label>
-                <input type="range" min={i0} max={i1 - 1} value={frame} className="flex-1 accent-zinc-100"
+                <input type="range" min={i0} max={i1 - 1} value={frame} className="flex-1 accent-brand"
                   onChange={(e) => {
                     const f = Number(e.target.value)
                     setPlaying(false)
                     setFrame(f)
                     onSeek(f / fps)
                   }} />
-                <span className="w-44 text-right text-xs tabular-nums text-zinc-400">
+                <span className="w-44 text-right text-xs tabular-nums text-slate-500">
                   {formatTime(frame / fps)} · score {frameScore === null ? '—' : Math.round(frameScore)}
                 </span>
               </div>
-              <p className="text-xs text-zinc-500">
-                {lag ? `Your pose is shown ${Math.abs(lag / fps).toFixed(2)} s ${lag > 0 ? 'later' : 'earlier'}: the timing shift the score tolerated here. ` : ''}
-                Figures are hip-centred and scaled to torso length, as scored.
-                <span className="ml-2 inline-flex items-center gap-2">
+              <p className="text-xs text-slate-400"
+                title={(lag ? `Your pose is shown ${Math.abs(lag / fps).toFixed(2)} s ${lag > 0 ? 'later' : 'earlier'}: the timing shift the score tolerated here. ` : '')
+                  + 'Figures are hip-centred and scaled to torso length, as scored.'}>
+                <span className="inline-flex items-center gap-2">
                   <Swatch color={errorColor(0, results)} /> within {theta.free}°
                   <Swatch color={errorColor(theta.free + 1, results)} /> partly off
                   <Swatch color={errorColor(theta.max, results)} /> ≥ {theta.max}° off
@@ -126,7 +127,7 @@ export default function SegmentDetail({ results, poses, segment, index, onPrev, 
               </p>
             </>
           ) : (
-            <p className="rounded-lg bg-zinc-900 p-3 text-sm text-zinc-500">
+            <p className="rounded-lg bg-white p-3 text-sm text-slate-400">
               Pose views need poses.json, which this job doesn't have. Run the comparison again to see them.
             </p>
           )}
@@ -135,19 +136,21 @@ export default function SegmentDetail({ results, poses, segment, index, onPrev, 
         <div className="space-y-4">
           {coach}
           <div className="space-y-2">
-            <h3 className="text-xs uppercase tracking-wide text-zinc-500">Why it was flagged</h3>
+            <h3 className="text-xs uppercase tracking-wide text-slate-400">
+              What to fix{fixes > 1 ? ` · ${fixes} problems` : ''}
+            </h3>
             <ReasonList reasons={segment.reasons ?? []} />
           </div>
           {limbErrors.length > 0 && (
             <div className="space-y-1.5">
-              <h3 className="text-xs uppercase tracking-wide text-zinc-500">Limb angle error over this moment</h3>
+              <h3 className="text-xs uppercase tracking-wide text-slate-400">Limb angle error over this moment</h3>
               <table className="w-full text-sm">
                 <tbody>
                   {limbErrors.slice(0, 6).map((le) => (
-                    <tr key={le.limb} className={le.mean_err_deg >= theta.max ? 'text-zinc-100' : 'text-zinc-400'}>
+                    <tr key={le.limb} className={le.mean_err_deg >= theta.max ? 'text-ink' : 'text-slate-500'}>
                       <td className="py-0.5 pr-2">{limbName(le.limb, mirrored)}</td>
                       <td className="w-24 py-0.5">
-                        <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                        <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
                           <div className="h-full rounded-full" style={{
                             width: `${Math.min(100, (100 * le.mean_err_deg) / 120)}%`,
                             backgroundColor: errorColor(le.mean_err_deg, results),
@@ -155,7 +158,7 @@ export default function SegmentDetail({ results, poses, segment, index, onPrev, 
                         </div>
                       </td>
                       <td className="py-0.5 pl-2 text-right tabular-nums">{Math.round(le.mean_err_deg)}°</td>
-                      <td className="py-0.5 pl-3 text-xs text-zinc-500">
+                      <td className="py-0.5 pl-3 text-xs text-slate-400">
                         {le.ref_direction && le.comp_direction && le.ref_direction !== le.comp_direction
                           ? `${le.ref_direction} → ${le.comp_direction}` : ''}
                       </td>
@@ -163,7 +166,7 @@ export default function SegmentDetail({ results, poses, segment, index, onPrev, 
                   ))}
                 </tbody>
               </table>
-              <p className="text-xs text-zinc-600">Directions are as seen on screen: reference → yours.</p>
+              <p className="text-xs text-slate-400">Directions are as seen on screen: reference → yours.</p>
             </div>
           )}
         </div>
@@ -198,7 +201,7 @@ function PoseFigure({ title, poses, results, refFrame, compFrame, mode }: Figure
       const oy = (h - (VIEW.y1 - VIEW.y0) * s) / 2 - VIEW.y0 * s
       const toCanvas = (j: Joints) => mapJoints(j, ([x, y]) => [ox + x * s, oy + y * s])
       const errs = limbErrorsAt(results, refFrame)
-      const thetaMax = (results.params.theta_max_deg as number) ?? 45
+      const thetaMax = results.params.theta_max_deg
       const lw = Math.max(2.5, s * 0.09)
       const jr = Math.max(2, s * 0.05)
       const refRaw = jointsAt(poses, poses.reference, refFrame)
@@ -243,10 +246,10 @@ function PoseFigure({ title, poses, results, refFrame, compFrame, mode }: Figure
 
   return (
     <figure className="space-y-1">
-      <canvas ref={canvas} className="aspect-[4/5] w-full rounded-lg bg-zinc-900" />
-      <figcaption className="text-center text-xs text-zinc-400">
+      <canvas ref={canvas} className="aspect-[4/5] w-full rounded-lg bg-stage" />
+      <figcaption className="text-center text-xs text-slate-500">
         {title}
-        {mode === 'overlay' && <span className="text-zinc-600"> · reference in grey</span>}
+        {mode === 'overlay' && <span className="text-slate-400"> · reference in grey</span>}
       </figcaption>
     </figure>
   )

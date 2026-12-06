@@ -32,7 +32,7 @@ export default function PoseOverlay({ poses, results, which, frame, flipped }: P
       const errs = limbErrorsAt(results, frame)
       // Comparison limbs carry the error of the reference limb they were scored against.
       const errOf = (limb: string) => errs[which === 'reference' ? limb : compLimbFor(limb, poses.mirrored)]
-      const thetaMax = (results.params.theta_max_deg as number) ?? 45
+      const thetaMax = results.params.theta_max_deg
       // Unscored frames (no full pose in one of the videos) are often partial detections on
       // intros/end cards: show them faintly, without match colours, and never outside the picture.
       const scored = results.frames.score[frame] != null

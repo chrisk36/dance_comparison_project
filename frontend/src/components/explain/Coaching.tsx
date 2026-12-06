@@ -1,29 +1,25 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Coaching, Fact, MomentAdvice, Tip } from '../../types'
+import { factIndex } from './factIndex'
 import type { CoachingHandle } from './useCoaching'
 
-function factIndex(c: Coaching): Record<string, Fact> {
-  const all = [...c.facts.overall, ...c.facts.moments.flatMap((m) => m.facts)]
-  return Object.fromEntries(all.map((f) => [f.id, f]))
-}
-
 /** A tip with the measured facts it cites, one click away. */
-function TipItem({ tip, facts }: { tip: Tip; facts: Record<string, Fact> }) {
+export function TipItem({ tip, facts }: { tip: Tip; facts: Record<string, Fact> }) {
   const [open, setOpen] = useState(false)
   const cited = tip.fact_ids.map((id) => facts[id]).filter(Boolean)
   return (
     <li className="space-y-1">
-      <p className="text-sm text-zinc-200">{tip.text}</p>
+      <p className="whitespace-pre-line text-sm text-ink">{tip.text}</p>
       {cited.length > 0 && (
-        <button onClick={() => setOpen((o) => !o)} className="text-[11px] uppercase tracking-wide text-zinc-500 hover:text-zinc-300">
+        <button onClick={() => setOpen((o) => !o)} className="text-[11px] uppercase tracking-wide text-slate-400 hover:text-slate-600">
           {open ? 'Hide' : 'Based on'} {cited.length} measured fact{cited.length > 1 ? 's' : ''}
         </button>
       )}
       {open && (
-        <ul className="space-y-0.5 border-l border-zinc-700 pl-3">
+        <ul className="space-y-0.5 border-l border-slate-200 pl-3">
           {cited.map((f) => (
-            <li key={f.id} className="text-xs text-zinc-400">
-              {f.text}{f.caveat && <span className="ml-1 text-amber-400">(caveat)</span>}
+            <li key={f.id} className="text-xs text-slate-500">
+              {f.text}{f.caveat && <span className="ml-1 text-amber-600">(caveat)</span>}
             </li>
           ))}
         </ul>
@@ -32,11 +28,11 @@ function TipItem({ tip, facts }: { tip: Tip; facts: Record<string, Fact> }) {
   )
 }
 
-function SourceNote({ c }: { c: Coaching }) {
+export function SourceNote({ c }: { c: Coaching }) {
   const label = c.source === 'rules' ? 'Rule-based tips from the measured facts'
     : `Written by Claude (${c.model}) from the measured facts${c.source === 'claude+rules' ? ', with some rule-based tips' : ''}`
   return (
-    <div className="space-y-0.5 text-xs text-zinc-500">
+    <div className="space-y-0.5 text-xs text-slate-400">
       <div>{label}. Every tip is checked against the facts it cites.</div>
       {c.notes.map((n) => <div key={n}>{n}</div>)}
       {c.rejected.length > 0 && <div>{c.rejected.length} ungrounded suggestion{c.rejected.length > 1 ? 's were' : ' was'} dropped.</div>}
@@ -44,63 +40,63 @@ function SourceNote({ c }: { c: Coaching }) {
   )
 }
 
-interface PanelProps {
-  coaching: CoachingHandle
-}
-
-/** Stage VI coaching: overall summary and priorities. Per-moment tips live in the moment view. */
-export default function CoachingPanel({ coaching }: PanelProps) {
+/** Overall summary and priorities. Coaching is generated on first view, so there is no button to find. */
+export function CoachOverview({ coaching }: { coaching: CoachingHandle }) {
   const { state, error, generate } = coaching
   const done = state?.status === 'done' ? state : null
   const facts = useMemo(() => (done ? factIndex(done.coaching) : {}), [done])
-  const btn = 'rounded-lg bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-900 disabled:opacity-40'
+  const asked = useRef(false)
+  // Write coaching on first view, and rewrite it once after a re-score (the moments may have changed).
+  const stale = state?.status === 'done' && state.stale
+  useEffect(() => {
+    if ((state?.status === 'none' || stale) && !asked.current) {
+      asked.current = true
+      void generate(false)
+    }
+  }, [state, stale, generate])
+  const btn = 'rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-white'
 
-  return (
-    <section className="space-y-3 rounded-xl border border-zinc-800 p-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-sm font-medium text-zinc-300">Coaching</h2>
-        {done && !done.stale && (
-          <button onClick={() => generate(true)} className="ml-auto text-xs text-zinc-500 hover:text-zinc-200">Regenerate</button>
-        )}
+  if (error || state?.status === 'error') {
+    return (
+      <div className="space-y-2 text-sm text-red-600">
+        <p>{state?.status === 'error' ? state.error : error}</p>
+        <button className={btn} onClick={() => generate(true)}>Try again</button>
       </div>
-
-      {(!state || state.status === 'none' || state.status === 'error') && (
-        <div className="flex flex-wrap items-center gap-3">
-          <button className={btn} disabled={!state} onClick={() => generate(false)}>Get coaching</button>
-          <span className="text-xs text-zinc-500">
-            Turns the measured numbers (joint angles, limb height, speed, timing) into advice. Only those numbers are
-            sent to Claude, never the videos; without Claude access you get rule-based tips.
-          </span>
+    )
+  }
+  if (!done) {
+    return (
+      <div className="space-y-2" aria-busy>
+        <div className="text-xs text-slate-400">Writing your coaching…</div>
+        {[90, 75, 60].map((w) => <div key={w} className="h-3 animate-pulse rounded bg-slate-100" style={{ width: `${w}%` }} />)}
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-3">
+      {done.stale && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700">
+          Re-scored since this was written.
+          <button className={btn} onClick={() => generate(false)}>Update</button>
         </div>
       )}
-      {state?.status === 'running' && <p className="text-sm text-zinc-400">Writing your coaching…</p>}
-      {state?.status === 'error' && <p className="text-sm text-red-400">{state.error}</p>}
-      {error && <p className="text-sm text-red-400">{error}</p>}
-
-      {done && (
-        <div className="space-y-3">
-          {done.stale && (
-            <div className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
-              The comparison was re-scored since this coaching was written.
-              <button className={btn} onClick={() => generate(false)}>Update coaching</button>
-            </div>
-          )}
-          <p className="text-sm text-zinc-100">{done.coaching.summary}</p>
-          {done.coaching.priorities.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs uppercase tracking-wide text-zinc-500">Work on first</h3>
-              <ol className="list-decimal space-y-3 pl-5 marker:text-zinc-500">
-                {done.coaching.priorities.map((t, i) => <TipItem key={i} tip={t} facts={facts} />)}
-              </ol>
-            </div>
-          )}
-          {done.coaching.moments.length > 0 && (
-            <p className="text-xs text-zinc-500">Tips for each flagged moment are in the moment view below.</p>
-          )}
+      <p className="text-sm leading-relaxed text-ink">{done.coaching.summary}</p>
+      {done.coaching.priorities.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Work on first</h3>
+          <ol className="list-decimal space-y-3 pl-5 marker:text-slate-400">
+            {done.coaching.priorities.map((t, i) => <TipItem key={i} tip={t} facts={facts} />)}
+          </ol>
+        </div>
+      )}
+      <details className="text-xs text-slate-400">
+        <summary className="cursor-pointer hover:text-slate-600">Where this comes from</summary>
+        <div className="mt-1 space-y-2">
           <SourceNote c={done.coaching} />
+          {!done.stale && <button onClick={() => generate(true)} className="underline hover:text-ink">Regenerate</button>}
         </div>
-      )}
-    </section>
+      </details>
+    </div>
   )
 }
 
@@ -109,11 +105,12 @@ export function MomentCoaching({ coaching, moment }: { coaching: CoachingHandle;
   const done = coaching.state?.status === 'done' ? coaching.state : null
   const facts = useMemo(() => (done ? factIndex(done.coaching) : {}), [done])
   const advice: MomentAdvice | undefined = done?.coaching.moments.find((m) => m.moment === moment)
-  if (!advice) return null
+  // After a re-score the moments are renumbered: outdated tips could describe a different moment.
+  if (!advice || done?.stale) return null
   return (
-    <div className="space-y-2 rounded-lg bg-violet-500/5 p-3 ring-1 ring-violet-400/20">
-      <h3 className="text-xs uppercase tracking-wide text-violet-300">
-        Coach{done?.stale ? ' (outdated)' : ''}: {advice.headline}
+    <div className="space-y-2 rounded-lg bg-brand/5 p-3 ring-1 ring-brand/20">
+      <h3 className="text-xs uppercase tracking-wide text-brand">
+        Coach: {advice.headline}
       </h3>
       <ul className="space-y-2">
         {advice.tips.map((t, i) => <TipItem key={i} tip={t} facts={facts} />)}

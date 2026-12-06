@@ -18,9 +18,10 @@ from dancecv.explain import Explainer, SegmentExplanation, frames_flagged_pct
 from dancecv import freestyle as fs_mod
 from dancecv.normalize import JOINT_NAMES, clean
 from dancecv.pose import extract_poses
-from dancecv.scoring import LIMB_NAMES, LIMBS, MirrorDecision, ScoreSeries, score_with_mirroring
+from dancecv.scoring import LIMB_NAMES, LIMBS, SHAPES, MirrorDecision, ScoreSeries, score_with_mirroring
 from dancecv.segments import RawSegment, find_no_pose, find_segments
-from dancecv.video_io import TARGET_FPS, trim_video
+from dancecv.alignment.audio import COMPARISON_CLIP, REFERENCE_CLIP, export_clips
+from dancecv.video_io import TARGET_FPS
 
 Progress = Callable[[str, float], None]
 
@@ -47,7 +48,7 @@ def poses_dict(ref_pts: np.ndarray, comp_pts: np.ndarray, ref_size: tuple[int, i
     """The poses.json content: cleaned keypoints of both clips (unmirrored)."""
     T = min(len(ref_pts), len(comp_pts))
     return {"schema_version": 1, "fps": fps, "mirrored": mirrored, "joints": JOINT_NAMES,
-            "limbs": [[name, a, b, part] for name, a, b, part, _ in LIMBS],
+            "limbs": [[name, a, b, part] for name, a, b, part, _ in LIMBS if name not in SHAPES],
             "reference": _pose_track(ref_pts[:T], *ref_size),
             "comparison": _pose_track(comp_pts[:T], *comp_size)}
 
@@ -78,6 +79,8 @@ class Analysis:
     explanation: Explanation
     overall: Optional[float]
     overall_with_freestyle: Optional[float]
+    global_shift_s: Optional[float] = None
+    overall_as_recorded: Optional[float] = None
 
 
 def analyse(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: Params,
@@ -86,13 +89,19 @@ def analyse(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: Param
     marks = marks or FreestyleMarks()
     T = min(len(ref_pts), len(comp_pts))
     ref_pts, comp_pts = ref_pts[:T], comp_pts[:T]
-    decision = score_with_mirroring(ref_pts, comp_pts, fps, params,
-                                    exclude=fs_mod.span_mask(marks.marked, T, fps))
-    s = decision.series
+    marked = fs_mod.span_mask(marks.marked, T, fps)
+    decision = score_with_mirroring(ref_pts, comp_pts, fps, params, exclude=marked)
     ex = Explainer(ref_pts, comp_pts, decision, fps, params, alignment_confidence)
+    # A whole-video time shift is one note, not a problem at every moment: score around it.
+    as_recorded = decision.series.score
+    shift = ex.global_shift()
+    if shift is not None:
+        decision = score_with_mirroring(ref_pts, comp_pts, fps, params, exclude=marked, center=shift)
+        ex = Explainer(ref_pts, comp_pts, decision, fps, params, alignment_confidence)
+    s = decision.series
 
     # Freestyle: find/apply sections that should not count, then mask them out of the series.
-    fs = fs_mod.detect(s.score, ex.wide, ex.wide_lags, ex.u_ref, ex.u_comp, fps, params, marks)
+    fs = fs_mod.detect(s.score, ex.wide, ex.wide_lags - ex.center, ex.u_ref, ex.u_comp, fps, params, marks)
     raw = {"score": s.score.copy(), "lag": s.lag.copy(), "err": s.limb_err_deg.copy(),
            "parts": {p: v.copy() for p, v in s.part_scores.items()}}
     overall_with_fs = float(np.nanmean(raw["score"])) if np.isfinite(raw["score"]).any() else float("nan")
@@ -111,9 +120,14 @@ def analyse(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: Param
     overall = s.mean()
     overall_r = round(overall, 1) if np.isfinite(overall) else None
     with_fs_r = round(overall_with_fs, 1) if fs.mask.any() and np.isfinite(overall_with_fs) else None
+    recorded = None
+    if shift is not None:
+        kept = np.isfinite(as_recorded) & ~fs.mask
+        recorded = round(float(np.mean(as_recorded[kept])), 1) if kept.any() else None
     explanation = ex.overall(seg_expl, frames_flagged_pct(s.score, segs), overall_r,
-                             freestyle=fs.spans, score_with_freestyle=with_fs_r)
-    return Analysis(decision, s, raw, fs, segs, smooth, no_pose, seg_expl, explanation, overall_r, with_fs_r)
+                             freestyle=fs.spans, score_with_freestyle=with_fs_r, score_as_recorded=recorded)
+    return Analysis(decision, s, raw, fs, segs, smooth, no_pose, seg_expl, explanation, overall_r, with_fs_r,
+                    None if shift is None else round(shift / fps, 3), recorded)
 
 
 def build_results(a: Analysis, al: Alignment, media: Media, params: Params, fps: float) -> Results:
@@ -121,12 +135,14 @@ def build_results(a: Analysis, al: Alignment, media: Media, params: Params, fps:
     decision, segs, seg_expl, fs, raw = a.decision, a.segs, a.seg_expl, a.freestyle, a.raw
     T = len(raw["score"])
     t0_ref = al.overlap_start_ref
-    t0_comp = al.overlap_start_ref + al.offset_seconds
+    def comp_orig(t_ref: float) -> float:  # reference time -> original comparison-video time
+        return round(t_ref * al.comparison_time_scale + al.offset_seconds, 3)
+
     segments = [
         Segment(
             start=round(g.i0 / fps, 3), end=round(g.i1 / fps, 3),
             start_ref_orig=round(t0_ref + g.i0 / fps, 3), end_ref_orig=round(t0_ref + g.i1 / fps, 3),
-            start_comp_orig=round(t0_comp + g.i0 / fps, 3), end_comp_orig=round(t0_comp + g.i1 / fps, 3),
+            start_comp_orig=comp_orig(t0_ref + g.i0 / fps), end_comp_orig=comp_orig(t0_ref + g.i1 / fps),
             severity=round(g.severity, 3), severity_label=g.severity_label,
             mean_score=round(g.mean_score, 1), worst_body_parts=g.worst_body_parts,
             reasons=e.reasons, limb_errors=e.limb_errors, median_lag_s=e.median_lag_s,
@@ -139,6 +155,8 @@ def build_results(a: Analysis, al: Alignment, media: Media, params: Params, fps:
         media=media,
         fps=fps,
         overall_score=a.overall,
+        global_shift_s=a.global_shift_s,
+        overall_score_as_recorded=a.overall_as_recorded,
         mirrored=Mirroring(global_=decision.mirrored,
                            segments=[MirrorSpan(start=0.0, end=round(T / fps, 3), mirrored=decision.mirrored)]),
         segments=segments,
@@ -184,10 +202,9 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
     report("trim", 0.0)
     ref_clip, comp_clip = al.reference_trimmed, al.comparison_trimmed
     if not (ref_clip and comp_clip and Path(ref_clip).exists() and Path(comp_clip).exists()):
-        ref_clip, comp_clip = str(out_dir / "ref_trimmed.mp4"), str(out_dir / "comp_trimmed.mp4")
-        trim_video(al.reference_video, ref_clip, al.overlap_start_ref, al.overlap_duration, TARGET_FPS)
-        trim_video(al.comparison_video, comp_clip, al.overlap_start_ref + al.offset_seconds,
-                   al.overlap_duration, TARGET_FPS)
+        export_clips(al.reference_video, al.comparison_video, out_dir, al.overlap_start_ref, al.overlap_end_ref,
+                     al.offset_seconds, al.comparison_time_scale)
+        ref_clip, comp_clip = str(out_dir / REFERENCE_CLIP), str(out_dir / COMPARISON_CLIP)
 
     # 2. Pose extraction (cached per file).
     ref_pose = extract_poses(ref_clip, params.model, progress=lambda f: report("pose", 0.5 * f))

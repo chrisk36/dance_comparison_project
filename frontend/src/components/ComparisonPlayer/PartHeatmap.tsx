@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { formatPartFor } from '../../format'
 import { scoreToColor } from '../../syncColor'
-import type { BodyPart, Results } from '../../types'
+import { BODY_PARTS as PARTS, type Results } from '../../types'
 import { fitCanvas } from '../pose/skeleton'
 
-const PARTS: BodyPart[] = ['left_arm', 'right_arm', 'left_leg', 'right_leg', 'torso', 'head']
 
 interface Props {
   results: Results
@@ -35,9 +34,8 @@ function smooth(x: (number | null)[], win: number): (number | null)[] {
 export default function PartHeatmap({ results, duration, time, selected, onSeek }: Props) {
   const fps = results.fps
   const total = duration || results.frames.t.length / fps
-  const threshold = results.params.flag_threshold
   const rows = useMemo(() => {
-    const win = Math.max(1, Math.round(((results.params.smooth_s as number) ?? 0.2) * fps))
+    const win = Math.max(1, Math.round(results.params.smooth_s * fps))
     return PARTS.map((p) => smooth(results.frames.part_scores[p] ?? [], win))
   }, [results, fps])
   const canvases = useRef<(HTMLCanvasElement | null)[]>([])
@@ -50,7 +48,7 @@ export default function PartHeatmap({ results, duration, time, selected, onSeek 
         const { ctx, w, h } = fitCanvas(el)
         const fw = w / (total * fps)
         row.forEach((v, i) => {
-          ctx.fillStyle = scoreToColor(v, threshold)
+          ctx.fillStyle = scoreToColor(v, results.params)
           ctx.globalAlpha = v === null ? 0.35 : 1
           ctx.fillRect(i * fw, 0, fw + 0.5, h)
         })
@@ -60,7 +58,7 @@ export default function PartHeatmap({ results, duration, time, selected, onSeek 
     const ro = new ResizeObserver(draw)
     canvases.current.forEach((c) => c && ro.observe(c))
     return () => ro.disconnect()
-  }, [rows, total, fps, threshold])
+  }, [rows, total, fps, results.params])
 
   const pct = (t: number) => `${(100 * t) / total}%`
 
@@ -73,11 +71,11 @@ export default function PartHeatmap({ results, duration, time, selected, onSeek 
     <div className={`grid ${results.mirrored.global ? 'grid-cols-[9.5rem_1fr]' : 'grid-cols-[5.5rem_1fr]'} items-center gap-x-2 gap-y-[3px]`}>
       {PARTS.map((p, r) => (
         <div key={p} className="contents">
-          <span className="inline-block text-right text-xs text-zinc-500 first-letter:uppercase">{formatPartFor(p, results.mirrored.global)}</span>
+          <span className="inline-block text-right text-xs text-slate-400 first-letter:uppercase">{formatPartFor(p, results.mirrored.global)}</span>
           <div className="relative h-3 cursor-pointer overflow-hidden rounded-sm" onClick={click}>
             <canvas ref={(el) => { canvases.current[r] = el }} className="absolute inset-0 h-full w-full" />
             {(results.freestyle_segments ?? []).filter((f) => f.excluded).map((f) => (
-              <div key={f.start} className="pointer-events-none absolute inset-y-0 bg-violet-400/60"
+              <div key={f.start} className="pointer-events-none absolute inset-y-0 bg-brand-soft/60"
                 style={{ left: pct(f.start), width: pct(f.end - f.start) }} />
             ))}
             {selected && (

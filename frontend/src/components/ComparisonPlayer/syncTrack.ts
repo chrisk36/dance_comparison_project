@@ -10,8 +10,7 @@ import { scoreToLevel, type SyncLevel } from '../../syncColor'
 export function buildSyncTrack(results: Results): SyncLevel[] {
   const { score } = results.frames
   const fps = results.fps
-  const threshold = results.params.flag_threshold
-  const win = Math.max(1, Math.round(((results.params.smooth_s as number) ?? 0.2) * fps))
+  const win = Math.max(1, Math.round(results.params.smooth_s * fps))
   const half = Math.floor(win / 2)
 
   const flagged = new Array<boolean>(score.length).fill(false)
@@ -35,7 +34,7 @@ export function buildSyncTrack(results: Results): SyncLevel[] {
         n++
       }
     }
-    const level = scoreToLevel(sum / n, threshold)
+    const level = scoreToLevel(sum / n, results.params)
     return level === 'bad' ? 'ok' : level // brief dips that were not flagged stay amber
   })
 }

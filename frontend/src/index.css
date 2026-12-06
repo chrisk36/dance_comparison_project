@@ -1,9 +1,33 @@
 @import "tailwindcss";
 
+/* The app's look, shared with the "motion" landing page (components/motion.css). */
+@theme {
+  --font-sans: 'DM Sans', system-ui, sans-serif;
+  --font-display: Manrope, 'DM Sans', sans-serif;
+  --color-page: #f6f7f9;     /* page background */
+  --color-ink: #242938;      /* main text */
+  --color-line: #e2e4eb;     /* card borders, dividers */
+  --color-brand: #7659d8;    /* purple: buttons, highlights */
+  --color-brand-dark: #6548c6;
+  --color-brand-soft: #f0eafb;
+  --color-stage: #171822;    /* behind videos and pose drawings */
+}
+
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+  accent-color: var(--color-brand);
 }
 
 body {
-  @apply bg-zinc-950 text-zinc-100 antialiased;
+  @apply bg-page font-sans text-ink antialiased;
+}
+
+@keyframes fadein {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }

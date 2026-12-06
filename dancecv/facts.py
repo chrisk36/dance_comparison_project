@@ -38,8 +38,8 @@ SMALL_RANGE_RATIO = 0.65
 MIN_REF_SPEED = 60.0  # deg/s: below this the reference limb group isn't really moving
 MIN_DIRECTION_ERR = 45.0
 
-FactKind = Literal["score", "timing", "mirroring", "freestyle", "alignment", "joint_angle", "limb_height",
-                   "sharpness", "range", "direction", "tracking", "pattern"]
+FactKind = Literal["score", "timing", "mirroring", "side_swap", "movement", "shape", "freestyle", "alignment", "joint_angle",
+                   "limb_height", "sharpness", "range", "direction", "tracking", "pattern"]
 
 
 class Fact(BaseModel):
@@ -194,14 +194,19 @@ class _Ctx:
         """Reference side ('left'/'right') -> the dancer's own side that was matched with it."""
         return {"left": "right", "right": "left"}[side] if self.mirrored else side
 
-    def frames(self, start: float, end: float) -> tuple[np.ndarray, np.ndarray]:
+    def frames(self, start: float, end: float, lag: Optional[int] = None) -> tuple[np.ndarray, np.ndarray]:
+        """Reference frames of a span and the comparison frames matched with them (fixed `lag` if given)."""
         t = np.arange(int(round(start * self.fps)), min(self.T, int(round(end * self.fps))))
-        return t, np.clip(t + self.lag[t], 0, self.T - 1)
+        return t, np.clip(t + (self.lag[t] if lag is None else lag), 0, self.T - 1)
 
 
 def _moment_facts(ctx: _Ctx, k: int, seg) -> list[Fact]:
     mid = f"m{k}"
-    t, tc = ctx.frames(seg.start, seg.end)
+    # If the dancer is early/late here, measure the body at the timing that matches (the move they
+    # danced vs the move it should be), so position problems on top of a timing slip are found too.
+    shift = next((r.evidence for r in seg.reasons or [] if r.kind == "timing" and "lag_frames" in r.evidence
+                  and not r.evidence.get("other_orientation")), None)
+    t, tc = ctx.frames(seg.start, seg.end, None if shift is None else shift["lag_frames"])
     R, C = ctx.ref[t], ctx.comp[tc]
     facts: list[Fact] = []
 
@@ -225,18 +230,37 @@ def _moment_facts(ctx: _Ctx, k: int, seg) -> list[Fact]:
         elif r.kind == "mirroring":
             facts.append(Fact(id=f"{mid}.mirroring", kind="mirroring", moment=k, importance=0.85,
                               values=dict(ev), text=r.detail))
+        elif r.kind == "side_swap":
+            facts.append(Fact(id=f"{mid}.swap.{ev['group']}", kind="side_swap", moment=k, importance=0.9,
+                              values={key: ev[key] for key in ("group", "expected_side", "used_side", "err_deg",
+                                                               "err_swapped_deg")},
+                              text=r.detail))
+        elif r.kind == "shape":
+            facts.append(Fact(id=f"{mid}.{ev['feature']}", kind="shape", moment=k,
+                              importance=0.85 if r.severity == "major" else 0.6,
+                              values=dict(ev), text=r.detail))
+        elif r.kind == "movement":
+            facts.append(Fact(id=f"{mid}.movement.{ev['group']}", kind="movement", moment=k,
+                              importance=0.8 if ev["speed_ratio"] < 1 else 0.6,
+                              values={"group": ev["group"], "speed_ratio_pct": round(100 * ev["speed_ratio"]),
+                                      "yours_deg_s": ev["yours_deg_s"], "reference_deg_s": ev["reference_deg_s"],
+                                      "yours_is": "less" if ev["speed_ratio"] < 1 else "more"},
+                              text=r.detail))
         elif r.kind == "pose_visibility":
             facts.append(Fact(id=f"{mid}.tracking", kind="tracking", moment=k, importance=0.3, caveat=True,
                               values=dict(ev), text=r.detail))
 
-    # If the moment is explained by timing or mirroring, the body-detail numbers below would compare
-    # two different moves (the dancer is at another point of the choreography). Advice must then be
-    # about the cause, so stop here.
-    if any(f.kind == "mirroring" or (f.kind == "timing" and "shift_s" in f.values) for f in facts):
+    # A section danced in the other orientation: per-side body numbers would compare opposite limbs.
+    if any(f.kind == "mirroring" for f in facts):
         return sorted(facts, key=lambda f: (f.caveat, -f.importance))
+    swapped = {f.values["group"] for f in facts if f.kind == "side_swap"}  # "arm" / "leg"
+    moving = {f.values["group"] for f in facts if f.kind == "movement"}  # "arms" / "legs"
 
     # Joint angles (elbows, knees).
+    # Limbs already explained as swapped get no per-side detail (it would compare the wrong limbs).
     for joint, (a, b, c) in {"elbow": ("shoulder", "elbow", "wrist"), "knee": ("hip", "knee", "ankle")}.items():
+        if {"elbow": "arm", "knee": "leg"}[joint] in swapped:
+            continue
         for side in ("left", "right"):
             s = side[0]
             # The dancer's own joint that was matched with the reference's `side` joint.
@@ -256,6 +280,8 @@ def _moment_facts(ctx: _Ctx, k: int, seg) -> list[Fact]:
 
     # Limb height (hands vs shoulders, knees vs hips): peak over the moment.
     for part, (jn, base) in {"hand": ("wrist", "shoulder"), "knee": ("knee", "hip")}.items():
+        if {"hand": "arm", "knee": "leg"}[part] in swapped:
+            continue
         for side in ("left", "right"):
             s, os_ = side[0], ctx.own(side)[0]
             rb = (R[:, J[f"l_{base}"], 1] + R[:, J[f"r_{base}"], 1]) / 2
@@ -277,6 +303,8 @@ def _moment_facts(ctx: _Ctx, k: int, seg) -> list[Fact]:
 
     # Sharpness (speed) and range for arms and legs.
     for g, segs in ctx.groups.items():
+        if g in moving:  # the movement fact already says how much less/more this group moves
+            continue
         rs, cs = _q(ctx.speed[g][0][t], 90), _q(ctx.speed[g][1][tc], 90)
         if np.isfinite(rs) and np.isfinite(cs) and rs >= MIN_REF_SPEED:
             ratio = cs / rs
@@ -300,7 +328,12 @@ def _moment_facts(ctx: _Ctx, k: int, seg) -> list[Fact]:
                          f"they are smaller."))
 
     # Directions of the worst limbs, in the dancer's own body frame (see body_direction).
-    for le in (seg.limb_errors or [])[:2]:
+    def in_swapped(limb: str) -> bool:
+        return ("arm" in swapped and limb.endswith(("upper_arm", "forearm"))) or \
+            ("leg" in swapped and limb.endswith(("thigh", "shin")))
+
+    limb_errors = [le for le in seg.limb_errors or [] if not in_swapped(le.limb)]
+    for le in limb_errors[:2]:
         if le.mean_err_deg < MIN_DIRECTION_ERR or not (le.ref_direction and le.comp_direction) \
                 or le.ref_direction == le.comp_direction:
             continue
@@ -337,7 +370,7 @@ def _overall_facts(ctx: _Ctx, moments: list[MomentFacts]) -> list[Fact]:
                                 f"{part_label(p.part) if not ctx.mirrored else _own_part(ctx, p.part)} "
                                 f"{p.mean_score:.0f}/100" for p in weak) + "."))
         for reason in ex.reasons:
-            if reason.kind == "timing" and reason.title.startswith("Whole video"):
+            if reason.kind == "timing" and "global_shift_s" in reason.evidence:
                 out.append(Fact(id="overall.offset", kind="timing", importance=0.95, values=dict(reason.evidence),
                                 text=reason.detail))
             if reason.kind == "alignment_confidence":

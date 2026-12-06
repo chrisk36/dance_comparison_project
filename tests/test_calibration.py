@@ -104,7 +104,7 @@ def test_fit_reads_current_score_from_results(root):
     assert t["pairs"][0]["score"] == 40.0
 
 
-def test_api_roundtrip(root, monkeypatch):
+def test_api_calibration_and_missing_poses(root, monkeypatch):
     from fastapi.testclient import TestClient
 
     import server.app as app_mod
@@ -117,19 +117,4 @@ def test_api_roundtrip(root, monkeypatch):
 
     r = client.get("/api/calibration")
     assert r.status_code == 200 and r.json()["provisional"] and "good" in r.json()["guidelines"]
-
-    body = {"annotator": "nat", "label": "similar", "notes": "arms late", "reviewed_full_video": True,
-            "moments": [{"start": 0.2, "end": 0.6}],
-            "segment_feedback": [{"start": 0.0, "end": 0.1, "verdict": "false_alarm"}],
-            "description": "cover 1"}
-    r = client.put("/api/jobs/abc123/annotations", json=body)
-    assert r.status_code == 200, r.text
-    got = client.get("/api/jobs/abc123/annotations").json()
-    assert got["description"] == "cover 1"
-    assert got["annotations"][0]["label"] == "similar"
-    pair = cal.load_labels().pairs[0]
-    assert pair.pair_id == "job/abc123" and pair.score == 70.0
-
-    assert client.put("/api/jobs/abc123/annotations", json={**body, "label": "great"}).status_code == 422
-    assert client.put("/api/jobs/nope/annotations", json=body).status_code == 404
     assert client.get("/api/jobs/abc123/poses").status_code == 404

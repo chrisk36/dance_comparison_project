@@ -1,5 +1,5 @@
-// Thin client for the FastAPI backend (CONTRACT.md section 3).
-import type { Annotation, Calibration, CoachingStatus, FreestyleMarks, JobStatus, PairAnnotations, Poses, Results } from './types'
+// Thin client for the FastAPI backend (endpoints: server/app.py).
+import type { Calibration, ChatReply, ChatTurn, CoachingStatus, FreestyleMarks, JobStatus, Limits, Poses, Results } from './types'
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -14,12 +14,22 @@ async function json<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>
 }
 
-export async function createJob(reference: File, comparison: File): Promise<string> {
+/** One video for a job: an uploaded file or a public TikTok link (the server downloads it). */
+export type VideoSource = { file: File } | { url: string }
+
+export async function createJob(reference: VideoSource, comparison: VideoSource): Promise<string> {
   const body = new FormData()
-  body.append('reference', reference)
-  body.append('comparison', comparison)
+  for (const [name, source] of [['reference', reference], ['comparison', comparison]] as const) {
+    if ('file' in source) body.append(name, source.file)
+    else body.append(`${name}_url`, source.url)
+  }
   const res = await fetch('/api/jobs', { method: 'POST', body })
   return (await json<{ job_id: string }>(res)).job_id
+}
+
+/** Upload limits (dancecv/config.py), shown on the upload form. */
+export async function getLimits(): Promise<Limits> {
+  return json(await fetch('/api/limits'))
 }
 
 export async function getJob(jobId: string): Promise<JobStatus> {
@@ -30,7 +40,7 @@ export async function getResults(jobId: string): Promise<Results> {
   return json(await fetch(`/api/jobs/${jobId}/results`))
 }
 
-export function mediaUrl(jobId: string, kind: 'reference' | 'comparison' | 'debug'): string {
+export function mediaUrl(jobId: string, kind: 'reference' | 'comparison'): string {
   return `/api/jobs/${jobId}/media/${kind}`
 }
 
@@ -43,18 +53,6 @@ export async function getPoses(jobId: string): Promise<Poses | null> {
 
 export async function getCalibration(): Promise<Calibration> {
   return json(await fetch('/api/calibration'))
-}
-
-export async function getAnnotations(jobId: string): Promise<PairAnnotations> {
-  return json(await fetch(`/api/jobs/${jobId}/annotations`))
-}
-
-export async function putAnnotation(jobId: string, a: Annotation & { description: string }): Promise<PairAnnotations> {
-  return json(await fetch(`/api/jobs/${jobId}/annotations`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(a),
-  }))
 }
 
 export async function getFreestyle(jobId: string): Promise<FreestyleMarks> {
@@ -80,5 +78,14 @@ export async function requestCoaching(jobId: string, force = false): Promise<voi
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ force }),
+  }))
+}
+
+/** Ask the coach about what the dancer is looking at (time = playhead in clip seconds). */
+export async function askCoach(jobId: string, messages: ChatTurn[], time: number, moment: number | null): Promise<ChatReply> {
+  return json(await fetch(`/api/jobs/${jobId}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, time, moment }),
   }))
 }

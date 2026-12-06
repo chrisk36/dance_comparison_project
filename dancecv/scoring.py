@@ -1,6 +1,7 @@
 """Limb-direction similarity, lag tolerance and mirror selection."""
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -8,6 +9,7 @@ import numpy as np
 from dancecv.config import Params
 from dancecv.contract import BODY_PARTS
 from dancecv.normalize import J, mirror
+from dancecv.shapes import SHAPES as SHAPE_SPECS, encode as shape_encode
 from dancecv.segments import nan_smooth
 
 # (name, from, to, body part, weight). "mid_*" are virtual joints.
@@ -24,7 +26,10 @@ LIMBS: list[tuple[str, str, str, str, float]] = [
     ("hip_line", "l_hip", "r_hip", "torso", 0.5),
     ("torso", "mid_hip", "mid_shoulder", "torso", 0.5),
     ("head", "mid_shoulder", "nose", "head", 0.5),
+    # Body shapes (dancecv/shapes.py): how parts sit relative to each other. Not drawn.
+    *[(sh.name, "", "", sh.name, sh.weight) for sh in SHAPE_SPECS.values()],
 ]
+SHAPES = set(SHAPE_SPECS)
 LIMB_NAMES = [l[0] for l in LIMBS]
 LIMB_WEIGHTS = np.array([l[4] for l in LIMBS])
 LIMB_PART = [l[3] for l in LIMBS]
@@ -39,8 +44,17 @@ def _joint(pts: np.ndarray, name: str) -> np.ndarray:
 
 
 def limb_units(pts: np.ndarray) -> np.ndarray:
-    """(T, J, 2) points -> (T, L, 2) unit direction vectors (NaN where a joint is missing)."""
-    vecs = np.stack([_joint(pts, b) - _joint(pts, a) for _, a, b, _, _ in LIMBS], axis=1)
+    """(T, J, 2) points -> (T, L, 2) unit direction vectors (NaN where a joint is missing).
+
+    Body shapes (SHAPES) are encoded so the angle between two encodings measures their difference.
+    """
+    cols = []
+    for name, a, b, _, _ in LIMBS:
+        if name in SHAPE_SPECS:
+            cols.append(shape_encode(SHAPE_SPECS[name], pts))
+        else:
+            cols.append(_joint(pts, b) - _joint(pts, a))
+    vecs = np.stack(cols, axis=1)
     n = np.linalg.norm(vecs, axis=2, keepdims=True)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(n > 1e-6, vecs / n, np.nan)
@@ -56,11 +70,15 @@ def motion_weights(u_ref: np.ndarray, params: Params) -> np.ndarray:
     if not params.motion_weighting:
         return LIMB_WEIGHTS.copy()
     ang = np.arctan2(u_ref[..., 1], u_ref[..., 0])  # (T, L)
-    R = np.abs(np.nanmean(np.exp(1j * ang), axis=0))  # mean resultant length per limb
+    with warnings.catch_warnings():  # a never-visible limb has no mean (NaN, handled below)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        R = np.abs(np.nanmean(np.exp(1j * ang), axis=0))  # mean resultant length per limb
     with np.errstate(divide="ignore", invalid="ignore"):
         spread = np.degrees(np.sqrt(-2.0 * np.log(np.clip(R, 1e-9, 1.0))))
     spread = np.nan_to_num(spread, nan=params.motion_full_deg)  # never-visible limb: neutral
-    return LIMB_WEIGHTS * np.clip(spread / params.motion_full_deg, params.motion_floor, 1.0)
+    factor = np.clip(spread / params.motion_full_deg, params.motion_floor, 1.0)
+    factor[[k for k, n in enumerate(LIMB_NAMES) if n in SHAPES]] = 1.0  # a held stance still has to match
+    return LIMB_WEIGHTS * factor
 
 
 @dataclass
@@ -113,8 +131,12 @@ def score_at_lag(u_ref: np.ndarray, u_comp: np.ndarray, k: int, weights: np.ndar
     return frame, err_deg, limb_score
 
 
-def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: Params) -> ScoreSeries:
-    """Score ref frame t against comp frame t+k, k within +-lag_window_s.
+def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: Params,
+                 center: int = 0) -> ScoreSeries:
+    """Score ref frame t against comp frame t+k, k within center +-lag_window_s.
+
+    center: a constant shift in frames (the whole-video offset, see global_shift), so the window
+    tolerates small timing slips around it rather than around zero.
 
     The lag is chosen per frame as the one that scores best over a +-lag_context_s/2
     neighbourhood, so the comp dancer may run slightly early/late without penalty.
@@ -126,7 +148,7 @@ def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: 
     L = len(LIMBS)
     weights = motion_weights(u_ref, params)
 
-    lags = np.arange(-W, W + 1)
+    lags = center + np.arange(-W, W + 1)
     K = len(lags)
     frame_k = np.full((K, T), np.nan)  # frame score if comp is matched at lag k
     err_k = np.full((K, T, L), np.nan)
@@ -139,7 +161,7 @@ def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: 
     # match a single frame by luck, but rarely a whole stretch of movement at one lag.
     C = max(1, int(round(params.lag_context_s * fps)))
     ctx = np.stack([nan_smooth(f, C) for f in frame_k])
-    ctx = np.where(np.isfinite(frame_k), ctx - 1e-6 * np.abs(lags)[:, None], -np.inf)  # ties -> small |k|
+    ctx = np.where(np.isfinite(frame_k), ctx - 1e-6 * np.abs(lags - center)[:, None], -np.inf)  # ties -> small |k|
     has = np.isfinite(ctx).any(axis=0)
     kbest = np.argmax(ctx, axis=0)
     t_idx = np.arange(T)
@@ -165,16 +187,17 @@ class MirrorDecision:
     mean_original: float
     mean_mirrored: float
     other: ScoreSeries | None = None  # the orientation that was rejected (for explanations)
+    center: int = 0  # whole-video shift in frames the scores are measured around (0 = none)
 
 
 def score_with_mirroring(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float,
-                         params: Params, exclude: np.ndarray | None = None) -> MirrorDecision:
+                         params: Params, exclude: np.ndarray | None = None, center: int = 0) -> MirrorDecision:
     """Score both orientations of the comparison dancer and keep the better one (global).
 
     exclude: (T,) frames to ignore when choosing the orientation (e.g. marked freestyle).
     """
-    orig = score_series(ref_pts, comp_pts, fps, params)
-    mirr = score_series(ref_pts, mirror(comp_pts), fps, params)
+    orig = score_series(ref_pts, comp_pts, fps, params, center)
+    mirr = score_series(ref_pts, mirror(comp_pts), fps, params, center)
     both = np.isfinite(orig.score) & np.isfinite(mirr.score)
     if exclude is not None:
         both &= ~exclude[:len(both)]
@@ -182,4 +205,5 @@ def score_with_mirroring(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float,
     m_m = float(np.mean(mirr.score[both])) if both.any() else float("nan")
     use_mirror = bool(np.isfinite(m_m) and m_m > m_o + params.mirror_margin)
     return MirrorDecision(mirrored=use_mirror, series=mirr if use_mirror else orig,
-                          mean_original=m_o, mean_mirrored=m_m, other=orig if use_mirror else mirr)
+                          mean_original=m_o, mean_mirrored=m_m, other=orig if use_mirror else mirr,
+                          center=center)

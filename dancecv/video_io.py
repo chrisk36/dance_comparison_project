@@ -1,11 +1,13 @@
-"""Video/audio helpers built on ffprobe/ffmpeg and OpenCV."""
+"""Video/audio helpers built on ffprobe/ffmpeg and OpenCV. Every ffmpeg/ffprobe call goes through run()."""
 from __future__ import annotations
 
 import json
 import subprocess
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
-from typing import Iterator
+import time
+from typing import Callable, Iterator
 
 import numpy as np
 
@@ -18,29 +20,62 @@ class VideoInfo:
     width: int
     height: int
     fps: float
-    duration: float
+    duration: float  # of the video stream (container duration if the stream has none)
     has_audio: bool
+    video_start: float = 0.0  # stream start timestamps: audio may start before/after the video
+    audio_start: float = 0.0
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess:
-    proc = subprocess.run(cmd, capture_output=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"command failed: {' '.join(cmd)}\n{proc.stderr.decode(errors='replace')[-2000:]}")
-    return proc
+class MediaError(ValueError):
+    """ffmpeg/ffprobe could not process a file. The message is user-facing; the cause has the details."""
+
+
+def run(cmd: list[str], timeout: float = 240) -> bytes:
+    """Run ffmpeg/ffprobe and return stdout."""
+    try:
+        return subprocess.run(cmd, check=True, capture_output=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired as e:
+        raise MediaError("Media processing timed out.") from e
+    except subprocess.CalledProcessError as e:
+        detail = RuntimeError(f"{' '.join(cmd)}\n{e.stderr.decode(errors='replace')[-2000:]}")
+        raise MediaError("Unable to decode or export this media. Use a playable MP4 with audio.") from detail
+
+
+def run_with_progress(cmd: list[str], duration_s: float, on_progress: Callable[[float], None],
+                      timeout: float = 240) -> None:
+    """Run an ffmpeg command like run(), reporting the fraction of `duration_s` written so far."""
+    cmd = [cmd[0], "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for line in proc.stdout:  # "key=value" blocks, about twice a second
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and value.isdigit() and duration_s > 0:
+                on_progress(min(1.0, int(value) / 1e6 / duration_s))
+            if time.monotonic() > deadline:
+                proc.kill()
+                raise MediaError("Media processing timed out.")
+        stderr = proc.stderr.read()
+        if proc.wait() != 0:
+            detail = RuntimeError(f"{' '.join(cmd)}\n{stderr[-2000:]}")
+            raise MediaError("Unable to decode or export this media. Use a playable MP4 with audio.") from detail
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    on_progress(1.0)
 
 
 def probe(path: str | Path) -> VideoInfo:
-    out = _run([
-        "ffprobe", "-v", "error", "-print_format", "json",
-        "-show_format", "-show_streams", str(path),
-    ]).stdout
-    info = json.loads(out)
-    video = next(s for s in info["streams"] if s["codec_type"] == "video")
-    num, den = video.get("avg_frame_rate", "0/1").split("/")
-    fps = float(num) / float(den) if float(den) else 0.0
-    if not fps:
-        num, den = video["r_frame_rate"].split("/")
-        fps = float(num) / float(den)
+    info = json.loads(run(["ffprobe", "-v", "error", "-print_format", "json",
+                           "-show_format", "-show_streams", str(path)]))
+    video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
+    audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
+    if video is None:
+        raise MediaError("This file has no video stream.")
+    rate = video.get("avg_frame_rate", "0/1")
+    fps = float(Fraction(rate)) if rate not in ("0/0", "0/1") else 0.0
+    if fps <= 0:
+        fps = float(Fraction(video["r_frame_rate"]))
     w, h = int(video["width"]), int(video["height"])
     # Phone videos may carry a rotation; OpenCV applies it on decode, so report display size.
     rotation = 0
@@ -53,58 +88,20 @@ def probe(path: str | Path) -> VideoInfo:
         width=w,
         height=h,
         fps=fps,
-        duration=float(info["format"]["duration"]),
-        has_audio=any(s["codec_type"] == "audio" for s in info["streams"]),
+        duration=float(video.get("duration") or info["format"].get("duration", 0)),
+        has_audio=audio is not None,
+        video_start=float(video.get("start_time", 0)),
+        audio_start=float(audio.get("start_time", 0)) if audio else 0.0,
     )
-
-
-def decode_audio_mono(path: str | Path, sr: int = 22050) -> np.ndarray:
-    """Decode a file's audio track to a mono float32 array at `sr` Hz."""
-    raw = _run([
-        "ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(sr),
-        "-f", "f32le", "-",
-    ]).stdout
-    return np.frombuffer(raw, dtype=np.float32)
-
-
-def trim_video(src: str | Path, dst: str | Path, start: float, duration: float,
-               fps: float = TARGET_FPS) -> None:
-    """Cut [start, start+duration) from src and re-encode at a constant `fps` (H.264, web-playable)."""
-    _run([
-        "ffmpeg", "-y", "-v", "error",
-        "-ss", f"{max(start, 0.0):.4f}", "-i", str(src), "-t", f"{duration:.4f}",
-        "-vf", f"fps={fps}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-        str(dst),
-    ])
 
 
 def hflip_video(src: str | Path, dst: str | Path) -> None:
     """Horizontally mirrored copy of a video (audio untouched)."""
-    _run([
+    run([
         "ffmpeg", "-y", "-v", "error", "-i", str(src), "-vf", "hflip",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
         "-c:a", "copy", "-movflags", "+faststart", str(dst),
     ])
-
-
-def side_by_side_preview(left: str | Path, right: str | Path, dst: str | Path,
-                         height: int = 640, duration: float | None = None) -> None:
-    """Debug preview: two clips scaled to the same height, side by side, audio of both mixed.
-
-    If the clips are aligned the mixed audio sounds like a single track (no echo/flam).
-    """
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(left), "-i", str(right)]
-    if duration:
-        cmd += ["-t", f"{duration:.3f}"]
-    cmd += [
-        "-filter_complex",
-        f"[0:v]scale=-2:{height},setsar=1[l];[1:v]scale=-2:{height},setsar=1[r];"
-        f"[l][r]hstack=inputs=2:shortest=1[v];[0:a][1:a]amix=inputs=2:duration=shortest[a]",
-        "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(dst),
-    ]
-    _run(cmd)
 
 
 def iter_frames(path: str | Path) -> Iterator[tuple[int, float, np.ndarray]]:

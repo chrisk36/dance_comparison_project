@@ -2,7 +2,7 @@ import json, sys
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, "/tmp/ds")
-from dancecv.alignment.stub import align
+from dancecv.alignment.audio import align
 from dancecv.config import Params
 from dancecv.pipeline import run_from_alignment
 from dancecv.video_io import hflip_video
@@ -22,7 +22,7 @@ for name, comp, off in [("ref vs itself", ref, 0.0), ("ref vs mirrored ref", fli
                         ("ref vs itself +0.1s", ref, 0.1), ("ref vs itself +0.7s", ref, 0.7),
                         ("ref vs itself +1.5s", ref, 1.5)]:
     out = R / name.replace(" ", "_")
-    align(ref, comp, out, trim=True, method="zero", offset=off)
+    align(ref, comp, out, offset=off)
     pairs[name] = out / "alignment.json"
 
 NOMIR = 1e9

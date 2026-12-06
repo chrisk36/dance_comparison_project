@@ -31,6 +31,9 @@ from dancecv.facts import Fact, FactSheet, build as build_facts
 
 MODEL = os.environ.get("DANCECV_COACH_MODEL", "claude-opus-5-5")
 MAX_TIPS = 3
+MAX_MOMENT_TIPS = 5  # a moment with several listed problems gets a tip for each
+# Fact kinds that come straight from a moment's listed problems (explain.Explainer.segment).
+PROBLEM_KINDS = ("timing", "mirroring", "side_swap", "movement", "shape")
 SMALL_COUNTS = set(range(1, 9))
 
 
@@ -96,8 +99,11 @@ reading may be off and cite the caveat.
 - Left and right in the facts are already the dancer's own sides. Keep them exactly as written.
 - priorities: up to 3 changes that would help the whole performance most. Prefer recurring patterns and \
 overall timing over one-off moments.
-- moments: one entry for every flagged moment listed, with a headline of at most 8 words and 1 to 3 tips.
-- summary: two sentences, encouraging and honest, about the performance as a whole."""
+- moments: one entry for every flagged moment listed, with a headline of at most 8 words and 1 to 5 tips. \
+Facts of kind timing, mirroring, side_swap, movement and shape are the moment's listed problems: give each \
+one its own tip, then add body details if there is room.
+- summary: one short sentence (under 25 words), encouraging and honest, about the performance as a whole. Do not
+  repeat the priorities: they are shown right below it."""
 
 
 # ------------------------------------------------------------------------------------- grounding
@@ -143,6 +149,22 @@ def _rule_tip(f: Fact) -> Optional[Tip]:
                 f"be in position as it lands.")
     elif f.kind == "timing" and "lag_s" in v:
         text = f"Tighten your timing here: you are at least {v['lag_s']:.2f} s {v['direction']}."
+    elif f.kind == "side_swap":
+        text = (f"Use your {v['expected_side']} {v['group']} for this move, not your {v['used_side']}: "
+                f"your {v['group']}s are {v['err_deg']:.0f}° off as danced but within {v['err_swapped_deg']:.0f}° "
+                f"when swapped.")
+    elif f.kind == "shape":
+        unit = {"deg": "°", "torso": " torso lengths", "pct": "%"}[v["unit"]]
+        what = {"stance": "your legs open", "hands": "your hands are",
+                "facing": "your shoulders are turned to the camera"}[v["feature"]]
+        tail = " apart" if v["feature"] == "hands" else ""
+        text = (f"{v['fix']} here: {what} {v['yours']}{unit}{tail} against the reference's {v['reference']}{unit} "
+                f"(reference {v['reference_words']}, yours {v['yours_words']}).")
+    elif f.kind == "movement":
+        text = (f"Don't hold still here: your {v['group']} move at {v['speed_ratio_pct']}% of the reference's "
+                f"speed. Find the move you're missing and dance it fully." if v["yours_is"] == "less" else
+                f"Keep your {v['group']} quieter here: they move at {v['speed_ratio_pct']}% of the reference's "
+                f"speed, with motion the reference doesn't have.")
     elif f.kind == "mirroring" and f.moment is not None:
         text = "Check your sides here: this part matches better the other way round, so you may have switched sides."
     elif f.kind == "joint_angle":
@@ -196,23 +218,34 @@ def _rule_tip(f: Fact) -> Optional[Tip]:
 
 
 def _headline(m) -> str:
-    kinds = [f.kind for f in m.facts if not f.caveat]
-    if "timing" in kinds:
-        return "Timing is off here"
-    if "mirroring" in kinds:
-        return "Sides switched here"
-    parts = []
-    for f in m.facts:
-        name = f.values.get("joint") or f.values.get("part") or f.values.get("group") or ""
-        if name and name not in parts:
-            parts.append(name)
-    return (" and ".join(parts[:2]).capitalize() + " differ") if parts else "Small differences across the body"
+    """Name every kind of problem in the moment, most important first: 'Timing and elbow'."""
+    names = []
+    for f in m.facts:  # sorted by importance
+        if f.caveat:
+            continue
+        name = {"timing": "timing", "mirroring": "sides switched", "side_swap": f"{f.values.get('group')}s swapped",
+                "movement": f"{f.values.get('group')} movement", "shape": f.values.get("feature")}.get(f.kind) \
+            or f.values.get("joint") or f.values.get("part") or f.values.get("group") or ""
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        return "Small differences across the body"
+    head = " · ".join(names[:3])
+    return head[:1].upper() + head[1:]
 
 
 def rule_advice(sheet: FactSheet) -> Advice:
     moments = []
     for m in sheet.moments:
-        tips = [t for f in m.facts if not f.caveat and (t := _rule_tip(f))][:MAX_TIPS]
+        # Every problem the moment lists gets a tip (timing, shapes, swaps, sides, movement), then one
+        # body detail per kind (elbow, hand height...), then the rest by importance.
+        main = [f for f in m.facts if not f.caveat]
+        listed = [f for f in main if f.kind in PROBLEM_KINDS]
+        seen: set[str] = set()
+        firsts = [f for f in main if f not in listed and not (f.kind in seen or seen.add(f.kind))]
+        ordered = listed + firsts + [f for f in main if f not in listed and f not in firsts]
+        cap = min(MAX_MOMENT_TIPS, max(MAX_TIPS, len(listed) + 1))
+        tips = [t for f in ordered if (t := _rule_tip(f))][:cap]
         caveats = [t for f in m.facts if f.caveat and (t := _rule_tip(f))]
         if caveats and len(tips) < MAX_TIPS:
             tips.append(caveats[0])
@@ -226,9 +259,8 @@ def rule_advice(sheet: FactSheet) -> Advice:
     score = next((f for f in sheet.overall if f.id == "overall.score"), None)
     if score and not sheet.moments:
         summary = f"{score.text} Nothing was flagged: keep it up."
-    elif priorities:
-        summary = (f"{score.text + ' ' if score else ''}Focus first on: "
-                   f"{priorities[0].text[0].lower() + priorities[0].text[1:]}")
+    elif priorities:  # the priorities are listed right under the summary: don't repeat them
+        summary = f"{score.text + ' ' if score else ''}Start with the first tip below."
     else:
         summary = f"{score.text + ' ' if score else ''}Work through the flagged moments below one at a time."
     return Advice(summary=summary, priorities=priorities, moments=moments)
@@ -253,15 +285,19 @@ def _facts_prompt(sheet: FactSheet) -> str:
     }, indent=1)
 
 
-def claude_advice(sheet: FactSheet, client=None, model: str = MODEL) -> tuple[Optional[Advice], list[str]]:
-    """Ask Claude for advice. Returns (advice or None, notes explaining a fallback)."""
+def _ask_claude(client, model: str, system, messages: list[dict], schema: dict, effort: str,
+                fallback: str) -> tuple[Optional[str], list[str]]:
+    """One structured-output request. Returns (JSON text or None, notes explaining a fallback).
+
+    fallback completes the notes, e.g. "used rule-based coaching".
+    """
     import anthropic
 
     if client is None:
         try:
             client = anthropic.Anthropic()
         except Exception as e:  # no credentials configured
-            return None, [f"Claude unavailable ({type(e).__name__}); used rule-based coaching."]
+            return None, [f"Claude unavailable ({type(e).__name__}); {fallback}."]
     try:
         resp = client.beta.messages.create(
             model=model,
@@ -269,32 +305,42 @@ def claude_advice(sheet: FactSheet, client=None, model: str = MODEL) -> tuple[Op
             # If Claude declines, the API re-runs the request on a fallback model in the same call.
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": ADVICE_SCHEMA}},
-            system=SYSTEM,
-            messages=[{"role": "user", "content": "Measured facts:\n" + _facts_prompt(sheet)}],
+            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+            system=system,
+            messages=messages,
         )
     except TypeError as e:
         # The SDK raises this before sending anything when no credentials are configured at all.
         if "authentication" not in str(e).lower():
             raise
-        return None, ["No Claude API credentials are configured (set ANTHROPIC_API_KEY); used rule-based coaching."]
+        return None, [f"No Claude API credentials are configured (set ANTHROPIC_API_KEY); {fallback}."]
     except anthropic.AuthenticationError:
-        return None, ["Claude API credentials were rejected; used rule-based coaching."]
+        return None, [f"Claude API credentials were rejected; {fallback}."]
     except anthropic.RateLimitError:
-        return None, ["Claude API rate limit reached; used rule-based coaching. Try again shortly."]
+        return None, [f"Claude API rate limit reached; {fallback}. Try again shortly."]
     except anthropic.APIStatusError as e:
-        return None, [f"Claude API error {e.status_code}; used rule-based coaching."]
+        return None, [f"Claude API error {e.status_code}; {fallback}."]
     except anthropic.APIConnectionError:
-        return None, ["Could not reach the Claude API; used rule-based coaching."]
+        return None, [f"Could not reach the Claude API; {fallback}."]
     if resp.stop_reason == "refusal":
-        return None, ["Claude declined this request; used rule-based coaching."]
+        return None, [f"Claude declined this request; {fallback}."]
     if resp.stop_reason == "max_tokens":
-        return None, ["Claude's reply was cut off; used rule-based coaching."]
-    text = next((b.text for b in resp.content if b.type == "text"), "")
+        return None, [f"Claude's reply was cut off; {fallback}."]
+    return next((b.text for b in resp.content if b.type == "text"), ""), []
+
+
+def claude_advice(sheet: FactSheet, client=None, model: str = MODEL) -> tuple[Optional[Advice], list[str]]:
+    """Ask Claude for advice. Returns (advice or None, notes explaining a fallback)."""
+    fallback = "used rule-based coaching"
+    text, notes = _ask_claude(client, model, SYSTEM,
+                              [{"role": "user", "content": "Measured facts:\n" + _facts_prompt(sheet)}],
+                              ADVICE_SCHEMA, "medium", fallback)
+    if text is None:
+        return None, notes
     try:
         return Advice.model_validate_json(text), []
     except ValidationError:
-        return None, ["Claude's reply did not match the expected format; used rule-based coaching."]
+        return None, [f"Claude's reply did not match the expected format; {fallback}."]
 
 
 def ground(advice: Advice, sheet: FactSheet, rules: Advice) -> tuple[Advice, list[dict], bool]:
@@ -304,7 +350,7 @@ def ground(advice: Advice, sheet: FactSheet, rules: Advice) -> tuple[Advice, lis
     all_times = tuple(x for t in times.values() for x in t)
     rejected, used_rules = [], False
 
-    def keep(tips: list[Tip], moment: Optional[int], where: str) -> list[Tip]:
+    def keep(tips: list[Tip], moment: Optional[int], where: str, limit: int = MAX_TIPS) -> list[Tip]:
         extra = times.get(moment, ()) if moment is not None else all_times
         out = []
         for t in tips:
@@ -313,7 +359,7 @@ def ground(advice: Advice, sheet: FactSheet, rules: Advice) -> tuple[Advice, lis
                 rejected.append({"where": where, "text": t.text, "fact_ids": t.fact_ids, "reason": problem})
             else:
                 out.append(Tip(text=t.text, fact_ids=[i for i in t.fact_ids if i in facts]))
-        return out[:MAX_TIPS]
+        return out[:limit]
 
     priorities = keep(advice.priorities, None, "priorities")
     if not priorities and rules.priorities:
@@ -322,7 +368,15 @@ def ground(advice: Advice, sheet: FactSheet, rules: Advice) -> tuple[Advice, lis
     moments = []
     for rm in rules.moments:
         m = by_moment.get(rm.moment)
-        tips = keep(m.tips, rm.moment, f"moment {rm.moment}") if m else []
+        tips = keep(m.tips, rm.moment, f"moment {rm.moment}", MAX_MOMENT_TIPS) if m else []
+        if tips:
+            # Every listed problem gets advice: add the rule-based tip for any problem Claude skipped.
+            cited = {i for t in tips for i in t.fact_ids}
+            missing = [t for t in rm.tips if t.fact_ids and t.fact_ids[0] not in cited
+                       and facts[t.fact_ids[0]].kind in PROBLEM_KINDS]
+            if missing:
+                tips = (tips + missing)[:MAX_MOMENT_TIPS]
+                used_rules = True
         if not tips:
             moments.append(rm)
             used_rules = True
@@ -374,3 +428,131 @@ def coach(results: Results, poses: dict, use_llm: Optional[bool] = None, client=
     return Coaching(**advice.model_dump(), source=source, model=used_model,
                     generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     facts_hash=facts_hash(sheet), facts=sheet, notes=notes, rejected=rejected)
+
+
+# ------------------------------------------------------------------------------------- chat
+# Follow-up questions about the performance. The coach is told where the viewer is in the video
+# (the playhead and the selected moment) and answers from the same measured facts, with the same
+# grounding rule: every number in a reply must come from a fact or from the viewer's context.
+CHAT_SYSTEM = """You are a dance coach in a chat beside a side-by-side player: the reference \
+choreography and the dancer's cover. An analysis tool compared the two videos pose by pose and measured \
+the facts below; you do not see the videos. Each question comes with where the dancer is in the video \
+(seconds, in the player's timeline) and which flagged moment, if any, that is.
+
+How to answer:
+- Answer from the facts only, and list the ids of the facts you used in fact_ids. If the facts can't \
+answer the question, say so briefly and suggest what to watch for in the player instead.
+- Any number you write must appear in a fact you cite or in the viewer context. Use at most one number.
+- "this", "here" and "now" mean the moment the dancer is looking at. Talk to the dancer as "you".
+- Left and right in the facts are already the dancer's own sides. Keep them exactly as written.
+- Be direct: start with what to do, as an instruction with a concrete body cue ("Bring your feet \
+together on the step."). No preamble, no restating the question, no summary of the measurements.
+- Keep it short: one or two sentences, under 35 words. Give the most important fix; add a second only \
+if it is just as important. The player already shows the details.
+- Mention a caveat only if it changes the advice, in a few words.
+- Only discuss this performance and how to improve it."""
+
+CHAT_SCHEMA = _obj({"text": {"type": "string"}, "fact_ids": {"type": "array", "items": {"type": "string"}}})
+MAX_CHAT_TURNS = 20
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=4000)
+
+
+class ChatReply(BaseModel):
+    text: str
+    fact_ids: list[str] = Field(default_factory=list)
+    source: Literal["claude", "rules"]
+    model: Optional[str] = None
+    moment: Optional[int] = None  # the flagged moment the answer is about (1-based), if any
+    notes: list[str] = Field(default_factory=list)
+
+
+def focus_moment(sheet: FactSheet, time: Optional[float], moment: Optional[int]) -> Optional[int]:
+    """The flagged moment the viewer means: the selected one, else the one under the playhead."""
+    if moment is not None and any(m.moment == moment for m in sheet.moments):
+        return moment
+    if time is not None:
+        for m in sheet.moments:
+            if m.start <= time < m.end:
+                return m.moment
+    return None
+
+
+def _viewer_context(sheet: FactSheet, time: Optional[float], focus: Optional[int]) -> tuple[str, tuple[float, ...]]:
+    """One line saying where the viewer is, and the numbers it shows (they count as grounded)."""
+    numbers: list[float] = []
+    parts = []
+    if time is not None:
+        parts.append(f"The dancer is at {time:.1f} s in the player.")
+        numbers.append(round(time, 1))
+    m = next((m for m in sheet.moments if m.moment == focus), None)
+    if m:
+        start, end = _moment_times(m)
+        parts.append(f"That is flagged moment {m.moment} ({start:.1f}-{end:.1f} s).")
+        numbers += [start, end, m.moment]
+    elif sheet.moments:
+        parts.append("That is not inside a flagged moment.")
+    else:
+        parts.append("Nothing was flagged in this performance.")
+    return " ".join(parts), tuple(numbers)
+
+
+def rule_reply(sheet: FactSheet, focus: Optional[int], note: Optional[str] = None) -> ChatReply:
+    """Answer without Claude: the rule-based tips for the moment in view, or the overall priorities."""
+    rules = rule_advice(sheet)
+    advice = next((m for m in rules.moments if m.moment == focus), None)
+    if advice:
+        text = f"Moment {advice.moment}: {advice.headline}.\n" + "\n".join(f"• {t.text}" for t in advice.tips)
+        tips = advice.tips
+    else:
+        text = rules.summary + ("\n" + "\n".join(f"• {t.text}" for t in rules.priorities) if rules.priorities else "")
+        tips = rules.priorities
+    return ChatReply(text=text, fact_ids=[i for t in tips for i in t.fact_ids], source="rules",
+                     moment=focus, notes=[note] if note else [])
+
+
+def chat(results: Results, poses: dict, history: list[ChatTurn], time: Optional[float] = None,
+         moment: Optional[int] = None, use_llm: Optional[bool] = None, client=None,
+         model: str = MODEL) -> ChatReply:
+    """Reply to the last user turn in `history`, knowing where the viewer is in the video."""
+    if not history or history[-1].role != "user":
+        raise ValueError("The conversation must end with a question.")
+    sheet = build_facts(results, poses)
+    focus = focus_moment(sheet, time, moment)
+    if use_llm is None:
+        use_llm = os.environ.get("DANCECV_COACH_LLM", "1") != "0"
+    if not use_llm:
+        return rule_reply(sheet, focus, "Claude chat is turned off (DANCECV_COACH_LLM=0); showing rule-based tips.")
+
+    context, context_numbers = _viewer_context(sheet, time, focus)
+    turns = history[-MAX_CHAT_TURNS:]
+    while turns and turns[0].role != "user":  # the API needs the conversation to start with the dancer
+        turns = turns[1:]
+    messages = [{"role": t.role, "content": t.text} for t in turns]
+    messages[-1] = {"role": "user", "content": f"[{context}]\n\n{turns[-1].text}"}
+    # The facts are the same for every message about this job: keep them in the cached system prompt.
+    system = [{"type": "text", "text": CHAT_SYSTEM},
+              {"type": "text", "text": "Measured facts:\n" + _facts_prompt(sheet), "cache_control": {"type": "ephemeral"}}]
+    fallback = "showing rule-based tips instead"
+    text, notes = _ask_claude(client, model, system, messages, CHAT_SCHEMA, "low", fallback)
+    if text is None:
+        return rule_reply(sheet, focus, notes[0] if notes else None)
+    try:
+        data = json.loads(text)
+        reply = Tip(text=str(data["text"]).strip(), fact_ids=[str(i) for i in data["fact_ids"]])
+    except (ValueError, KeyError, TypeError):
+        return rule_reply(sheet, focus, f"Claude's reply did not match the expected format; {fallback}.")
+
+    facts = {f.id: f for f in sheet.all_facts()}
+    cited = [i for i in reply.fact_ids if i in facts]
+    allowed = [abs(x) for i in cited for x in _numbers(facts[i].text)] + [abs(x) for x in context_numbers]
+    bad = next((x for x in _numbers(reply.text)
+                if not (abs(x) in SMALL_COUNTS and float(x).is_integer())
+                and not any(abs(abs(x) - a) <= 0.011 for a in allowed)), None)
+    if bad is not None or not reply.text:
+        why = f"it used the number {bad:g}, which isn't in the facts it cited" if bad is not None else "it was empty"
+        return rule_reply(sheet, focus, f"Claude's answer was set aside because {why}; {fallback}.")
+    return ChatReply(text=reply.text, fact_ids=cited, source="claude", model=model, moment=focus)

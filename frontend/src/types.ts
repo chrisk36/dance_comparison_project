@@ -1,6 +1,8 @@
-// Mirrors dancecv/contract.py and CONTRACT.md. Change all three together.
+// Mirrors the Python models (dancecv/contract.py and friends); tests/test_contract_mirror.py checks they match.
 
-export type BodyPart = 'left_arm' | 'right_arm' | 'left_leg' | 'right_leg' | 'torso' | 'head'
+/** contract.BODY_PARTS, in display order. */
+export const BODY_PARTS = ['left_arm', 'right_arm', 'left_leg', 'right_leg', 'torso', 'head', 'stance', 'hands', 'facing'] as const
+export type BodyPart = (typeof BODY_PARTS)[number]
 
 export interface Alignment {
   reference_video: string
@@ -13,9 +15,15 @@ export interface Alignment {
   alignment_confidence: number
   reference_trimmed?: string
   comparison_trimmed?: string
+  /** comparison_time = reference_time * scale + offset; 1 unless playback speed was corrected. */
+  comparison_time_scale?: number
+  /** User-facing caveats from the audio aligner (speed corrected, low confidence). */
+  warnings?: string[]
+  /** 'audio' when matched from the soundtracks, 'fixed-offset' when an offset was given. */
+  aligner?: string | null
 }
 
-export type ReasonKind = 'limbs' | 'timing' | 'mirroring' | 'alignment_confidence' | 'pose_visibility' | 'freestyle'
+export type ReasonKind = 'limbs' | 'shape' | 'timing' | 'mirroring' | 'side_swap' | 'movement' | 'alignment_confidence' | 'pose_visibility' | 'freestyle'
 
 /** One measured cause behind a score (dancecv/explain.py). */
 export interface Reason {
@@ -92,11 +100,21 @@ export interface Results {
     /** True where the frame is in an excluded freestyle section (score keeps the raw value). */
     freestyle?: boolean[]
   }
-  params: Record<string, unknown> & { flag_threshold: number }
+  /** dancecv.config.Params as scored (the server fills params added since from today's defaults). */
+  params: Record<string, unknown> & {
+    flag_threshold: number
+    good_score: number
+    theta_free_deg: number
+    theta_max_deg: number
+    smooth_s: number
+  }
   explanation?: Explanation | null
   freestyle_segments?: FreestyleSpan[]
   /** The score if no freestyle section were left out; null when nothing is left out. */
   overall_score_with_freestyle?: number | null
+  /** Whole-video time shift removed before scoring (+ = comparison late), and the score without removing it. */
+  global_shift_s?: number | null
+  overall_score_as_recorded?: number | null
 }
 
 /** A section where matching the reference isn't expected (dancecv/freestyle.py). */
@@ -150,34 +168,23 @@ export interface Calibration {
   labels: RatingLabel[]
 }
 
-export interface Moment {
-  start: number
-  end: number
-}
+export type JobState = 'queued' | 'downloading' | 'aligning' | 'pose' | 'scoring' | 'done' | 'error'
 
-export interface Annotation {
-  annotator: string
-  label: RatingLabel
-  notes: string
-  reviewed_full_video: boolean
-  moments: Moment[]
-  segment_feedback: (Moment & { verdict: 'correct' | 'false_alarm' })[]
-  created?: string
+/** GET /api/limits (dancecv/config.py). */
+export interface Limits {
+  max_upload_mb: number
+  min_video_seconds: number
+  max_video_seconds: number
 }
-
-export interface PairAnnotations {
-  pair_id: string
-  description: string
-  annotations: Annotation[]
-}
-
-export type JobState = 'queued' | 'aligning' | 'pose' | 'scoring' | 'done' | 'error'
 
 export interface JobStatus {
   job_id: string
   status: JobState
   progress: number
+  /** What is happening right now, in words ("Tracking your dance"). */
+  detail: string | null
   error: string | null
+  updated: number
 }
 
 // ----- Coaching (dancecv/facts.py, dancecv/coach.py) -----
@@ -218,6 +225,24 @@ export interface Coaching {
   facts: FactSheet
   notes: string[]
   rejected: { where: string; text: string; reason: string }[]
+  facts_hash: string
+}
+
+/** One message in the coach chat (dancecv.coach.ChatTurn). */
+export interface ChatTurn {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+/** The coach's answer (dancecv.coach.ChatReply). */
+export interface ChatReply {
+  text: string
+  fact_ids: string[]
+  source: 'claude' | 'rules'
+  model: string | null
+  /** The flagged moment the answer is about (1-based), if any. */
+  moment: number | null
+  notes: string[]
 }
 
 export type CoachingStatus =

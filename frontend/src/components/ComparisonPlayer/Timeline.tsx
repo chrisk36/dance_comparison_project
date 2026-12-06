@@ -74,7 +74,7 @@ export default function Timeline({ track, fps, duration, time, segments, freesty
         ))}
         <div className="pointer-events-none absolute inset-y-0 w-0.5 bg-white" style={{ left: pct(time) }} />
       </div>
-      <div className="flex justify-between text-xs tabular-nums text-zinc-500">
+      <div className="flex justify-between text-xs tabular-nums text-slate-400">
         <span>{formatTime(time)}</span>
         <span>{formatTime(total)}</span>
       </div>

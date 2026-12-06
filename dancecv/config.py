@@ -8,6 +8,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = REPO_ROOT / "models"
 CACHE_DIR = REPO_ROOT / "outputs" / "cache"
 
+# Input limits, enforced by the aligner and the server and shown by the UI (GET /api/limits).
+MIN_VIDEO_SECONDS = 3.0
+MAX_VIDEO_SECONDS = 180.0
+MAX_UPLOAD_MB = 150
+
 
 @dataclass
 class Params:
@@ -30,6 +35,15 @@ class Params:
 
     # segments
     flag_threshold: float = 60.0  # smoothed frame score below this = out of sync
+    # ...or one body part this far off for this long, even if the rest of the body is right
+    # (one wrong arm alone rarely pulls the whole-body score under flag_threshold).
+    part_flag_threshold: float = 35.0
+    part_flag_min_s: float = 0.5
+    # ...or a body shape (feet together vs apart, hands, facing; dancecv/shapes.py) clearly different
+    # for this long. A shape scores 50 at about 10 deg more/less leg opening.
+    shape_flag_threshold: float = 50.0
+    shape_flag_min_s: float = 0.4
+    good_score: float = 80.0  # scores at or above this read as "good" (the UI's green; uncalibrated band)
     smooth_s: float = 0.2
     min_segment_s: float = 0.3
     merge_gap_s: float = 0.2

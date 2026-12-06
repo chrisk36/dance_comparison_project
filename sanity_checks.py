@@ -2,7 +2,7 @@
 
   1. ref vs itself                        -> ~100, no segments
   2. ref vs horizontally flipped ref      -> ~100, mirroring detected, ~no segments
-  3. ref vs comp (audio xcorr alignment)  -> believable score / timestamps
+  3. ref vs comp (audio alignment)        -> believable score / timestamps
   4. ref vs itself at wrong offsets       -> low scores, mostly flagged (negative controls)
 
 Usage: python sanity_checks.py [--ref test_videos/ref.mp4] [--comp test_videos/comp.mp4] [--debug]
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from dancecv.alignment.stub import align
+from dancecv.alignment.audio import align
 from dancecv.config import REPO_ROOT, Params
 from dancecv.pipeline import run_from_alignment
 from dancecv.video_io import hflip_video
@@ -34,8 +34,9 @@ def pct_flagged(results) -> float:
 
 
 def run_case(name: str, ref: Path, comp: Path, out: Path, params: Params, debug: bool,
-             method: str = "zero", offset: float | None = None):
-    align(ref, comp, out, trim=True, method=method, offset=offset)
+             offset: float | None = 0.0):
+    """offset=None: find the offset from the audio; otherwise use the given one."""
+    align(ref, comp, out, offset=offset)
     r = run_from_alignment(out / "alignment.json", out, params, debug=debug)
     lags = [v for v in r.frames.lag_frames if v is not None]
     return {
@@ -58,7 +59,7 @@ def run_all(ref: Path, comp: Path, params: Params, debug: bool, out_root: Path) 
     rows = [
         run_case("1 ref vs ref", ref, ref, out_root / "1_self", params, debug),
         run_case("2 ref vs flipped", ref, flipped, out_root / "2_flipped", params, debug),
-        run_case("3 ref vs comp", ref, comp, out_root / "3_ref_vs_comp", params, debug, method="xcorr"),
+        run_case("3 ref vs comp", ref, comp, out_root / "3_ref_vs_comp", params, debug, offset=None),
     ]
     for off in NEG_OFFSETS:
         rows.append(run_case(f"4 neg ctrl {off}s", ref, ref, out_root / f"4_neg_{off}", params, False,

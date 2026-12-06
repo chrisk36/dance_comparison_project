@@ -1,17 +1,10 @@
 import { useEffect, useState } from 'react'
+import { Activity } from 'lucide-react'
 import { getCalibration, getJob, getPoses, getResults, mediaUrl } from './api'
 import ComparisonPlayer from './components/ComparisonPlayer/ComparisonPlayer'
+import LoadingScreen from './components/LoadingScreen'
 import UploadPanel from './components/UploadPanel'
 import type { Calibration, JobStatus, Poses, Results } from './types'
-
-const STATUS_LABEL: Record<JobStatus['status'], string> = {
-  queued: 'Queued',
-  aligning: 'Aligning audio',
-  pose: 'Tracking dancers',
-  scoring: 'Scoring',
-  done: 'Done',
-  error: 'Failed',
-}
 
 // The job id lives in the URL (?job=…) so a reload or shared link reopens the results.
 function jobFromUrl(): string | null {
@@ -73,33 +66,39 @@ export default function App() {
     }
   }, [jobId, version])
 
+  // Landing page (restored "motion" design) is full-width with its own header.
+  if (!jobId) return <UploadPanel onJobCreated={startJob} />
+
   return (
-    <div className="mx-auto max-w-6xl px-6 py-8">
-      <header className="mb-8 flex items-baseline justify-between">
-        <h1 className="text-xl font-semibold">Dance Sync</h1>
-        {jobId && (
-          <button onClick={reset} className="text-sm text-zinc-400 hover:text-zinc-100">
-            New comparison
-          </button>
-        )}
+    <div className="min-h-screen">
+      <header className="flex h-[72px] items-center justify-between border-b border-line bg-white px-[4%]">
+        <button onClick={reset} className="flex items-center gap-2.5 font-display text-2xl font-extrabold tracking-[-1px]">
+          <span className="grid size-[34px] place-items-center rounded-[10px] bg-brand text-white"><Activity size={22} /></span>
+          motion
+          <span className="rounded border border-[#dedee7] px-1 py-0.5 font-sans text-[10px] font-normal tracking-[1px] text-[#777c8c]">LAB</span>
+        </button>
+        <button onClick={reset}
+          className="rounded-lg bg-brand px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_10px_#7250d322] hover:bg-brand-dark">
+          + New comparison
+        </button>
       </header>
+      <div className="mx-auto max-w-[1500px] px-5 py-5">
 
-      {!jobId && <UploadPanel onJobCreated={startJob} />}
-
-      {jobId && error && (
-        <div className="rounded-lg border border-red-900 bg-red-950/50 p-4 text-sm text-red-300">{error}</div>
-      )}
-
-      {jobId && !error && !results && (
-        <div className="mx-auto max-w-md space-y-2 pt-16 text-center">
-          <p className="text-sm text-zinc-300">{status ? STATUS_LABEL[status.status] : 'Starting'}…</p>
-          <div className="h-1.5 overflow-hidden rounded-full bg-zinc-800">
-            <div className="h-full bg-zinc-100 transition-all" style={{ width: `${100 * (status?.progress ?? 0)}%` }} />
+      {error && (
+        <div className="mx-auto max-w-lg pt-20">
+          <div className="rounded-[14px] border border-line bg-white p-8 shadow-sm">
+            <div className="text-xs font-semibold uppercase tracking-[0.2em] text-red-700/80">Couldn't compare these videos</div>
+            <p className="mt-3 text-ink">{error}</p>
+            <button onClick={reset} className="mt-6 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-white">
+              Try other videos
+            </button>
           </div>
         </div>
       )}
 
-      {jobId && results && (
+      {!error && !results && <LoadingScreen status={status} />}
+
+      {results && (
         <ComparisonPlayer
           jobId={jobId}
           results={results}
@@ -110,6 +109,7 @@ export default function App() {
           onRescored={() => setVersion((v) => v + 1)}
         />
       )}
+      </div>
     </div>
   )
 }

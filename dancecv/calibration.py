@@ -48,7 +48,8 @@ GUIDELINES = {
                  "not pass as a cover.",
 }
 MIN_HUMAN_PAIRS = 8  # fewer than this (or a missing label) -> thresholds are provisional
-DEFAULT_BANDS = {"different_below": 60.0, "good_from": 80.0}  # uncalibrated: flag threshold / UI green
+# Uncalibrated bands: the flag threshold and the "good" score from Params.
+DEFAULT_BANDS = {"different_below": Params().flag_threshold, "good_from": Params().good_score}
 FLAG_SWEEP = tuple(range(40, 86, 5))
 
 Label = Literal["good", "similar", "different"]
@@ -253,7 +254,7 @@ def flag_sweep(items: list[tuple[dict, Annotation]], thresholds=FLAG_SWEEP) -> O
         f1 = 2 * prec * rec / (prec + rec) if prec and rec else 0.0
         rows.append({"flag_threshold": thr, "precision": None if prec is None else round(prec, 3),
                      "recall": None if rec is None else round(rec, 3), "f1": round(f1, 3)})
-    best = max(rows, key=lambda r: (r["f1"], -abs(r["flag_threshold"] - 60)))
+    best = max(rows, key=lambda r: (r["f1"], -abs(r["flag_threshold"] - Params().flag_threshold)))
     return {"recommended": best["flag_threshold"], "f1": best["f1"], "annotations_used": len(prepared),
             "sweep": rows}
 

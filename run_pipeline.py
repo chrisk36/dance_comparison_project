@@ -1,9 +1,9 @@
-"""End-to-end CLI: alignment (stub) -> pose extraction -> scoring -> results.json + debug artifacts.
+"""End-to-end CLI: audio alignment -> pose extraction -> scoring -> results.json + debug artifacts.
 
 Examples:
-  python run_pipeline.py test_videos/ref.mp4 test_videos/comp.mp4            # audio xcorr alignment
-  python run_pipeline.py test_videos/ref.mp4 test_videos/comp.mp4 --offset 0 # offset-0 stub
-  python run_pipeline.py --alignment path/to/alignment.json                  # use Wei's alignment
+  python run_pipeline.py test_videos/ref.mp4 test_videos/comp.mp4            # audio alignment
+  python run_pipeline.py test_videos/ref.mp4 test_videos/comp.mp4 --offset 0 # fixed offset, no matching
+  python run_pipeline.py --alignment path/to/alignment.json                  # existing alignment
   python run_pipeline.py ref.mp4 comp.mp4 --freestyle 10.5-14 --freestyle 20-22  # leave sections out
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import argparse
 import time
 from pathlib import Path
 
-from dancecv.alignment.stub import align
+from dancecv.alignment.audio import align
 from dancecv.config import REPO_ROOT, Params
 from dancecv.contract import FreestyleMarks, Span
 from dancecv.pipeline import run_from_alignment
@@ -42,9 +42,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("reference", nargs="?")
     ap.add_argument("comparison", nargs="?")
-    ap.add_argument("--alignment", help="existing alignment.json (skips the alignment stub)")
+    ap.add_argument("--alignment", help="existing alignment.json (skips alignment)")
     ap.add_argument("--offset", type=float, default=None,
-                    help="force a fixed offset (seconds) instead of audio cross-correlation")
+                    help="force a fixed offset (seconds) instead of audio matching")
     ap.add_argument("--out", help="output directory (default outputs/runs/<ref>_vs_<comp>)")
     ap.add_argument("--model", default="full", choices=["full", "heavy"])
     ap.add_argument("--no-debug", action="store_true", help="skip debug video/images")
@@ -69,8 +69,7 @@ def main() -> None:
             ap.error("give REFERENCE and COMPARISON videos, or --alignment")
         name = f"{Path(args.reference).stem}_vs_{Path(args.comparison).stem}"
         out_dir = Path(args.out) if args.out else REPO_ROOT / "outputs" / "runs" / name
-        method = "zero" if args.offset is not None else "xcorr"
-        align(args.reference, args.comparison, out_dir, trim=True, method=method, offset=args.offset)
+        align(args.reference, args.comparison, out_dir, offset=args.offset)
         alignment_path = out_dir / "alignment.json"
 
     last = {"stage": None}

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from dancecv import coach as coach_mod
-from dancecv.coach import Advice, MomentAdvice, Tip, coach, grounding_problem, rule_advice
+from dancecv.coach import Advice, Tip, coach, grounding_problem, rule_advice
 from dancecv.config import Params
 from dancecv.contract import Alignment, Media
 from dancecv.facts import build as build_facts
@@ -150,9 +150,12 @@ def good_reply(sheet):
     moments = []
     for m in sheet.moments:
         f = m.facts[0]
+        # A grounded reply gives every listed problem (shape, movement, timing...) its own tip.
+        problems = [{"text": "Match the reference's shape and energy here.", "fact_ids": [p.id]}
+                    for p in m.facts if p.kind in coach_mod.PROBLEM_KINDS and p is not f]
         moments.append({"moment": m.moment, "headline": "Arms too bent",
                         "tips": [{"text": "Reach longer through the arm, as if pushing the wall away.",
-                                  "fact_ids": [f.id]}]})
+                                  "fact_ids": [f.id]}] + problems})
     first = sheet.moments[0].facts[0]
     return {"summary": "Good energy. Open up the arms.",
             "priorities": [{"text": "Keep the elbows long through the arm moves.", "fact_ids": [first.id]}],
@@ -228,8 +231,8 @@ def test_moment_times_shown_to_claude_count_as_grounded(sheet):
     m = sheet.moments[0]
     start = round(m.start, 1)
     reply = good_reply(sheet)
-    reply["moments"][0]["tips"] = [{"text": f"Right from {start:.1f} s, keep the elbows long.",
-                                    "fact_ids": [m.facts[0].id]}]
+    reply["moments"][0]["tips"][0] = {"text": f"Right from {start:.1f} s, keep the elbows long.",
+                                      "fact_ids": [m.facts[0].id]}
     reply["summary"] = f"Watch the moment at {start:.1f} s first."
     adv, rejected, used_rules = coach_mod.ground(Advice.model_validate(reply), sheet, rule_advice(sheet))
     assert not rejected and not used_rules
@@ -281,3 +284,72 @@ def test_mirrored_dancer_tracking_note_names_their_own_limb():
     e = Explainer(ref, comp, decision, 30.0, params, 1.0).segment(RawSegment(A, B, 50.0, 0.2, "medium", []))
     vis = next(r for r in e.reasons if r.kind == "pose_visibility")
     assert vis.detail.startswith("Your right ") and vis.evidence["video"] == "yours"
+
+
+def test_timing_and_body_problems_are_both_coached():
+    from tests.test_explain import fold_arm
+    ref = dancer()
+    comp = ref.copy()
+    comp[100:220] = ref[115:235]  # early...
+    comp = fold_arm(comp, "l", 100, 220)  # ...and a folded left arm
+    results, poses = make_case(ref, comp)
+    sheet = facts_of(results, poses)
+    m = next(m for m in sheet.moments if any(f.kind == "timing" for f in m.facts))
+    kinds = {f.kind for f in m.facts}
+    assert "timing" in kinds and kinds & {"joint_angle", "limb_height", "direction"}, kinds
+    advice = rule_advice(sheet).moments[0]
+    assert "timing" in advice.headline.lower() and " · " in advice.headline
+    assert len({t.fact_ids[0].split(".")[1] for t in advice.tips}) >= 2  # tips on more than one problem
+
+
+def test_swapped_arms_get_a_which_arm_tip():
+    from tests.test_explain import one_sided, swap_sides_of
+    chain = ("shoulder", "elbow", "wrist")
+    ref = one_sided(dancer(), chain, "r", A, B)
+    results, poses = make_case(ref, swap_sides_of(ref, chain, A, B))
+    sheet = facts_of(results, poses)
+    swap = [f for m in sheet.moments for f in m.facts if f.kind == "side_swap"]
+    assert swap and swap[0].values["expected_side"] == "right"
+    # No per-side elbow/hand numbers for the swapped arms: they would compare the wrong limbs.
+    assert not [f for m in sheet.moments for f in m.facts if f.kind in ("joint_angle", "limb_height")
+                and f.values.get("joint", f.values.get("part")) in ("elbow", "hand")]
+    tips = [t.text for m in rule_advice(sheet).moments for t in m.tips]
+    assert any(t.startswith("Use your right arm for this move, not your left") for t in tips)
+    facts = {f.id: f for f in sheet.all_facts()}
+    for m in rule_advice(sheet).moments:
+        for t in m.tips:
+            assert grounding_problem(t, facts, m.moment) is None, t.text
+
+
+def test_whole_video_shift_is_one_overall_fact():
+    ref = dancer()
+    comp = np.full_like(ref, np.nan)
+    comp[21:] = ref[:-21]
+    results, poses = make_case(ref, comp)
+    assert results.global_shift_s == pytest.approx(0.7) and results.overall_score > 95
+    assert results.overall_score_as_recorded < results.overall_score and results.segments == []
+    sheet = facts_of(results, poses)
+    assert any(f.id == "overall.offset" for f in sheet.overall)
+
+
+def test_feet_apart_gets_a_stance_tip():
+    from tests.test_explain import set_stance
+    ref = set_stance(dancer(), 1, 0, len(dancer()))
+    results, poses = make_case(ref, set_stance(ref, 14, A, B))
+    sheet = facts_of(results, poses)
+    tips = [t.text for m in rule_advice(sheet).moments for t in m.tips]
+    assert any(t.startswith("Bring your feet together here") for t in tips), tips
+    facts = {f.id: f for f in sheet.all_facts()}
+    for m in rule_advice(sheet).moments:
+        for t in m.tips:
+            assert grounding_problem(t, facts, m.moment) is None, t.text
+
+
+def test_problems_claude_skips_are_filled_from_rules(sheet):
+    reply = good_reply(sheet)
+    for m in reply["moments"]:
+        m["tips"] = m["tips"][:1]  # only the elbow tip: the listed problems are left out
+    adv, _, used_rules = coach_mod.ground(Advice.model_validate(reply), sheet, rule_advice(sheet))
+    problems = {f.id for m in sheet.moments for f in m.facts if f.kind in coach_mod.PROBLEM_KINDS}
+    assert problems and used_rules
+    assert problems <= {i for m in adv.moments for t in m.tips for i in t.fact_ids}

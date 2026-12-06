@@ -57,8 +57,8 @@ const BAD = '#ef4444'
 /** Angle error -> colour, using the scorer's own tolerances (free below theta_free, 0 at theta_max). */
 export function errorColor(err: number | null | undefined, results: Results): string {
   if (err === null || err === undefined || Number.isNaN(err)) return NEUTRAL
-  const free = (results.params.theta_free_deg as number) ?? 15
-  const max = (results.params.theta_max_deg as number) ?? 45
+  const free = results.params.theta_free_deg
+  const max = results.params.theta_max_deg
   if (err <= free) return OK
   if (err < max) return WARN
   return BAD

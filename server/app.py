@@ -1,19 +1,23 @@
 """FastAPI server: upload a reference + comparison video, align, score, serve results and media.
 
 Run:  .venv/bin/uvicorn server.app:app --reload --port 8000
-See CONTRACT.md section 3 for the endpoints.
+The endpoints are defined below; the JSON they return is defined in dancecv/contract.py.
 """
 from __future__ import annotations
 
-import importlib
 import json
 import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import traceback
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,18 +25,48 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from dancecv import calibration
-from dancecv.config import REPO_ROOT, Params
+from dancecv.alignment.audio import align as align_videos
+from dancecv.config import MAX_UPLOAD_MB, MAX_VIDEO_SECONDS, MIN_VIDEO_SECONDS, REPO_ROOT, Params
 from dancecv.contract import Alignment, FreestyleMarks, save_alignment
 from dancecv.pipeline import load_freestyle_marks, run_from_alignment
 
 JOBS_DIR = REPO_ROOT / "outputs" / "jobs"
-# Which alignment implementation to use: "stub" (dancecv.alignment.stub) or "audio" (Wei's
-# dancecv.alignment.audio). Both expose align(ref_path, comp_path, out_dir, trim=True) -> Alignment.
-ALIGNER = os.environ.get("DANCECV_ALIGNER", "stub")
 
-Status = Literal["queued", "aligning", "pose", "scoring", "done", "error"]
 
-app = FastAPI(title="dance-cv")
+def load_env_file(path: Path) -> list[str]:
+    """Read KEY=value lines (e.g. ANTHROPIC_API_KEY) from a git-ignored .env into the environment.
+
+    Variables already set in the environment win. Runs at server start only, so tests never pick up
+    real credentials. Returns the names set (never the values).
+    """
+    if not path.is_file():
+        return []
+    names = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip().strip("'\"")
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            names.append(key)
+    return names
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024  # per video, uploaded or downloaded
+MAX_ACTIVE_JOBS = 2  # jobs processed at the same time; the rest wait as "queued"
+MAX_PENDING_JOBS = 8  # queued + processing; more are refused with 429
+TIKTOK_HOSTS = {"www.tiktok.com", "tiktok.com", "vm.tiktok.com", "vt.tiktok.com"}
+
+Status = Literal["queued", "downloading", "aligning", "pose", "scoring", "done", "error"]
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    load_env_file(REPO_ROOT / ".env")
+    _recover_interrupted_jobs()
+    yield
+
+
+app = FastAPI(title="dance-cv", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -48,21 +82,35 @@ class JobStatus(BaseModel):
     job_id: str
     status: Status = "queued"
     progress: float = 0.0
+    detail: Optional[str] = None  # what is happening right now, in words ("Tracking your dance")
     error: Optional[str] = None
     updated: float = 0.0
 
 
 _jobs: dict[str, JobStatus] = {}
 _lock = threading.Lock()
+_job_slots = threading.BoundedSemaphore(MAX_ACTIVE_JOBS)
+_pending: set[str] = set()  # jobs reserved, queued or processing (not re-scores)
 
-# pipeline stage -> (status, progress range)
+# pipeline stage -> (status, progress range). Ranges follow measured time (15 s clips, no debug video):
+# matching + cutting clips ~15%, pose tracking ~75%, scoring a few percent.
 _STAGES: dict[str, tuple[Status, float, float]] = {
-    "trim": ("aligning", 0.10, 0.15),
-    "pose": ("pose", 0.15, 0.80),
-    "scoring": ("scoring", 0.80, 0.85),
-    "debug": ("scoring", 0.85, 0.99),
+    "align": ("aligning", 0.03, 0.18),
+    "trim": ("aligning", 0.18, 0.18),
+    "pose": ("pose", 0.18, 0.95),
+    "scoring": ("scoring", 0.95, 0.99),
+    "debug": ("scoring", 0.99, 0.995),
     "done": ("done", 1.0, 1.0),
 }
+
+
+def _detail(stage: str, frac: float) -> Optional[str]:
+    if stage == "align":
+        return "Matching the music" if frac < 0.1 else "Cutting the matching sections"
+    if stage == "pose":
+        return "Tracking the reference dancer" if frac < 0.5 else "Tracking your dance"
+    return {"trim": "Cutting the matching sections", "scoring": "Comparing every frame",
+            "debug": "Rendering the debug video"}.get(stage)
 
 
 def _job_dir(job_id: str) -> Path:
@@ -89,39 +137,99 @@ def _get(job_id: str) -> JobStatus:
     return JobStatus.model_validate_json(f.read_text())
 
 
-def _get_aligner():
-    module = {"stub": "dancecv.alignment.stub", "audio": "dancecv.alignment.audio"}[ALIGNER]
-    return importlib.import_module(module).align
+def _recover_interrupted_jobs() -> None:
+    """On startup, settle jobs a previous server process left mid-way (their threads are gone)."""
+    for f in JOBS_DIR.glob("*/status.json"):
+        try:
+            js = JobStatus.model_validate_json(f.read_text())
+        except ValueError:
+            continue
+        if js.status in ("done", "error"):
+            continue
+        if (f.parent / "results.json").exists():  # an interrupted re-score: the last results are intact
+            _set(js.job_id, status="done", progress=1.0, error=None)
+        else:
+            _set(js.job_id, status="error", error="The server restarted during processing. Please submit again.")
+
+
+def _reserve(job_id: str) -> None:
+    with _lock:
+        if len(_pending) >= MAX_PENDING_JOBS:
+            raise HTTPException(429, "The processing queue is full. Please try again shortly.")
+        _pending.add(job_id)
+
+
+def _release(job_id: str) -> None:
+    with _lock:
+        _pending.discard(job_id)
+
+
+def _error_message(e: Exception) -> str:
+    """ValueErrors carry messages written for users; anything else is an internal failure."""
+    if isinstance(e, ValueError):
+        return str(e)
+    return f"Processing failed ({type(e).__name__}). Check the server logs and try another video."
+
+
+def validate_tiktok_url(url: str) -> str:
+    p = urlparse(url)
+    if p.scheme != "https" or p.hostname not in TIKTOK_HOSTS or p.username or p.password or p.port not in (None, 443):
+        raise ValueError("Use an HTTPS TikTok link, or upload the video file.")
+    if not p.path or p.path == "/":
+        raise ValueError("Paste a link to an individual TikTok video.")
+    return url
+
+
+def download_tiktok(url: str, dst: Path) -> Path:
+    """Download one public TikTok video with yt-dlp (same limits as uploads)."""
+    validate_tiktok_url(url)
+    try:
+        subprocess.run([sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-progress", "--no-warnings",
+                        "--max-filesize", str(MAX_UPLOAD_BYTES), "--socket-timeout", "20", "--retries", "1",
+                        "--match-filter", f"duration <= {MAX_VIDEO_SECONDS:g}", "-f", "b[ext=mp4]/b",
+                        "-o", str(dst), "--", url], check=True, capture_output=True, timeout=150)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        raise ValueError("The TikTok video could not be downloaded. Download it yourself and upload the file.") from e
+    if not dst.exists() or dst.stat().st_size > MAX_UPLOAD_BYTES:
+        raise ValueError(f"The TikTok video is unavailable or larger than {MAX_UPLOAD_MB} MB.")
+    return dst
 
 
 def _progress(job_id: str):
     def report(stage: str, frac: float) -> None:
         status, lo, hi = _STAGES.get(stage, ("scoring", 0.8, 0.99))
-        _set(job_id, status=status, progress=round(lo + (hi - lo) * frac, 3))
+        _set(job_id, status=status, progress=round(lo + (hi - lo) * frac, 3), detail=_detail(stage, frac))
     return report
 
 
 def _run_job(job_id: str, ref: Optional[Path], comp: Optional[Path], offset: Optional[float],
-             alignment_path: Optional[Path], debug: bool) -> None:
+             alignment_path: Optional[Path], debug: bool, urls: Optional[dict[str, str]] = None) -> None:
     out = JOBS_DIR / job_id
     try:
-        if alignment_path is None:
-            _set(job_id, status="aligning", progress=0.02)
-            align = _get_aligner()
-            if ALIGNER == "stub":
-                method = "zero" if offset is not None else "xcorr"
-                align(ref, comp, out, trim=True, method=method, offset=offset)
-            else:
-                align(ref, comp, out, trim=True)
-            alignment_path = out / "alignment.json"
-        run_from_alignment(alignment_path, out, Params(), debug=debug, progress=_progress(job_id))
-        _set(job_id, status="done", progress=1.0)
+        with _job_slots:  # at most MAX_ACTIVE_JOBS run at once; the rest stay "queued"
+            if urls:
+                _set(job_id, status="downloading", progress=0.01, detail="Downloading from TikTok")
+                if "reference" in urls:
+                    ref = download_tiktok(urls["reference"], out / "reference.mp4")
+                if "comparison" in urls:
+                    comp = download_tiktok(urls["comparison"], out / "comparison.mp4")
+            if alignment_path is None:
+                report = _progress(job_id)
+                report("align", 0.0)
+                # a given offset skips audio matching
+                align_videos(ref, comp, out, offset=offset, progress=lambda f: report("align", f))
+                alignment_path = out / "alignment.json"
+            run_from_alignment(alignment_path, out, Params(), debug=debug, progress=_progress(job_id))
+            _set(job_id, status="done", progress=1.0, detail=None)
     except Exception as e:  # report any failure to the client
         traceback.print_exc()
-        _set(job_id, status="error", error=f"{type(e).__name__}: {e}")
+        _set(job_id, status="error", error=_error_message(e))
+    finally:
+        _release(job_id)
 
 
 def _start(job_id: str, **kwargs) -> dict:
+    """Start a job reserved with _reserve(job_id)."""
     _set(job_id, status="queued", progress=0.0)
     threading.Thread(target=_run_job, args=(job_id,), kwargs=kwargs, daemon=True).start()
     return {"job_id": job_id}
@@ -130,9 +238,15 @@ def _start(job_id: str, **kwargs) -> dict:
 async def _save_upload(upload: UploadFile, dst_stem: Path) -> Path:
     suffix = Path(upload.filename or "").suffix.lower() or ".mp4"
     dst = dst_stem.with_suffix(suffix)
+    size = 0
     with open(dst, "wb") as f:
         while chunk := await upload.read(1 << 20):
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, f"Each video must be under {MAX_UPLOAD_MB} MB.")
             f.write(chunk)
+    if size == 0:
+        raise HTTPException(422, f"The uploaded {dst_stem.name} file is empty.")
     return dst
 
 
@@ -141,22 +255,42 @@ async def _save_upload(upload: UploadFile, dst_stem: Path) -> Path:
 # --------------------------------------------------------------------------------------
 @app.post("/api/jobs")
 async def create_job(
-    reference: UploadFile = File(...),
-    comparison: UploadFile = File(...),
+    reference: Optional[UploadFile] = File(None),
+    comparison: Optional[UploadFile] = File(None),
+    reference_url: str = Form(""),
+    comparison_url: str = Form(""),
     offset_seconds: Optional[float] = Form(None),
-    debug: bool = Form(True),
+    debug: bool = Form(False),  # the debug video is for the CLI; the app never shows it (+~40% time)
 ) -> dict:
+    """Each video is either an uploaded file or a public TikTok link (downloaded by the job)."""
+    sources = {"reference": (reference, reference_url.strip()), "comparison": (comparison, comparison_url.strip())}
+    for name, (upload, url) in sources.items():
+        if bool(upload) == bool(url):
+            raise HTTPException(422, f"Provide exactly one video file or TikTok link for the {name}.")
+        if url:
+            try:
+                validate_tiktok_url(url)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from e
     job_id = uuid.uuid4().hex
+    _reserve(job_id)
     out = JOBS_DIR / job_id
-    out.mkdir(parents=True)
-    ref = await _save_upload(reference, out / "reference")
-    comp = await _save_upload(comparison, out / "comparison")
-    return _start(job_id, ref=ref, comp=comp, offset=offset_seconds, alignment_path=None, debug=debug)
+    try:
+        out.mkdir(parents=True)
+        paths = {name: await _save_upload(upload, out / name) if upload else None
+                 for name, (upload, _) in sources.items()}
+    except BaseException:
+        _release(job_id)
+        shutil.rmtree(out, ignore_errors=True)
+        raise
+    urls = {name: url for name, (_, url) in sources.items() if url}
+    return _start(job_id, ref=paths["reference"], comp=paths["comparison"], offset=offset_seconds,
+                  alignment_path=None, debug=debug, urls=urls)
 
 
 class FromAlignment(BaseModel):
     alignment_path: str
-    debug: bool = True
+    debug: bool = False
 
 
 @app.post("/api/jobs/from-alignment")
@@ -165,6 +299,7 @@ def create_job_from_alignment(body: FromAlignment) -> dict:
     if not path.is_file():
         raise HTTPException(400, f"alignment file not found: {path}")
     job_id = uuid.uuid4().hex
+    _reserve(job_id)
     (JOBS_DIR / job_id).mkdir(parents=True)
     return _start(job_id, ref=None, comp=None, offset=None, alignment_path=path, debug=body.debug)
 
@@ -181,9 +316,20 @@ def _results(job_id: str) -> dict:
     return json.loads(f.read_text())
 
 
+@app.get("/api/limits")
+def limits() -> dict:
+    """Input limits, for the upload form."""
+    return {"max_upload_mb": MAX_UPLOAD_MB, "min_video_seconds": MIN_VIDEO_SECONDS,
+            "max_video_seconds": MAX_VIDEO_SECONDS}
+
+
 @app.get("/api/jobs/{job_id}/results")
 def job_results(job_id: str) -> dict:
-    return _results(job_id)
+    res = _results(job_id)
+    # Results record the params they were scored with; fill any added since from today's defaults,
+    # so the UI never needs its own copy of a default.
+    res["params"] = {**Params().to_dict(), **res.get("params", {})}
+    return res
 
 
 @app.get("/api/jobs/{job_id}/media/{kind}")
@@ -208,42 +354,13 @@ def job_poses(job_id: str) -> FileResponse:
 
 
 # --------------------------------------------------------------------------------------
-# Calibration: human good / similar / different ratings (see dancecv/calibration.py)
+# Calibration: score bands fitted from human ratings (calibrate.py; see dancecv/calibration.py)
 # --------------------------------------------------------------------------------------
-def _pair_id(job_id: str) -> str:
-    return f"job/{job_id}"
-
-
 @app.get("/api/calibration")
 def get_calibration() -> dict:
     """Fitted score bands (or provisional defaults) plus the rating guidelines."""
     return {**calibration.load_thresholds(), "guidelines": calibration.GUIDELINES,
             "labels": list(calibration.LABELS)}
-
-
-@app.get("/api/jobs/{job_id}/annotations")
-def get_annotations(job_id: str) -> dict:
-    _results(job_id)  # 404 unless the job has results
-    pair = next((p for p in calibration.load_labels().pairs if p.pair_id == _pair_id(job_id)), None)
-    return {"pair_id": _pair_id(job_id), "description": pair.description if pair else "",
-            "annotations": [a.model_dump() for a in pair.annotations] if pair else []}
-
-
-class AnnotationIn(calibration.Annotation):
-    description: str = ""
-
-
-@app.put("/api/jobs/{job_id}/annotations")
-def put_annotation(job_id: str, body: AnnotationIn) -> dict:
-    """Save (or replace) one annotator's rating of this job into calibration/labels.json."""
-    res = _results(job_id)
-    ann = calibration.Annotation(**body.model_dump(exclude={"description", "created"}))
-    path = (_job_dir(job_id) / "results.json").resolve()
-    rel = path.relative_to(REPO_ROOT).as_posix() if path.is_relative_to(REPO_ROOT) else str(path)
-    pair = calibration.upsert_annotation(_pair_id(job_id), ann, results_path=rel,
-                                         score=res.get("overall_score"), description=body.description)
-    return {"pair_id": pair.pair_id, "description": pair.description,
-            "annotations": [a.model_dump() for a in pair.annotations]}
 
 
 # --------------------------------------------------------------------------------------
@@ -266,7 +383,7 @@ def _rescore(job_id: str) -> None:
         _set(job_id, status="done", progress=1.0)
     except Exception as e:  # report any failure to the client
         traceback.print_exc()
-        _set(job_id, status="error", error=f"{type(e).__name__}: {e}")
+        _set(job_id, status="error", error=_error_message(e))
 
 
 @app.put("/api/jobs/{job_id}/freestyle")
@@ -365,3 +482,22 @@ def create_coaching(job_id: str, body: CoachingRequest = CoachingRequest()) -> d
         _coaching_errors.pop(job_id, None)
     threading.Thread(target=_run_coaching, args=(job_id,), daemon=True).start()
     return {"status": "running"}
+
+
+class ChatRequest(BaseModel):
+    messages: list[dict]  # [{role: user | assistant, text}], ending with the dancer's question
+    time: Optional[float] = None  # playhead, in trimmed-clip seconds
+    moment: Optional[int] = None  # selected flagged moment (1-based)
+
+
+@app.post("/api/jobs/{job_id}/chat")
+def coach_chat(job_id: str, body: ChatRequest) -> dict:
+    """Ask the coach a question about what the dancer is looking at. Answers from the measured facts."""
+    from dancecv.coach import ChatTurn, chat
+
+    results, poses = _coaching_inputs(job_id)  # 404 / 409 early
+    try:
+        history = [ChatTurn.model_validate(m) for m in body.messages]
+        return chat(results, poses, history, time=body.time, moment=body.moment).model_dump()
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
