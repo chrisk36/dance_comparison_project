@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "generated": "2026-11-20T21:14:29Z",
+  "provisional": true,
+  "provisional_reasons": [
+    "only 0 human-rated pairs (need 8)",
+    "no human-rated 'different', 'similar', 'good' pairs"
+  ],
+  "n_pairs": 5,
+  "n_human_pairs": 0,
+  "n_synthetic_pairs": 5,
+  "fitted_on": "human + synthetic",
+  "score_bands": {
+    "different_below": 60.0,
+    "good_from": 80.0
+  },
+  "balanced_accuracy": 1.0,
+  "spearman_score_vs_label": 0.866,
+  "per_label": {
+    "different": {
+      "n": 2,
+      "mean": 58.8,
+      "min": 57.6,
+      "max": 59.9
+    },
+    "similar": {
+      "n": 0
+    },
+    "good": {
+      "n": 3,
+      "mean": 98.9,
+      "min": 97.4,
+      "max": 100.0
+    }
+  },
+  "rater_agreement": {
+    "pairs_with_multiple_raters": 0,
+    "pairs_with_disagreement": 0
+  },
+  "flag_threshold": null,
+  "pairs": [
+    {
+      "pair_id": "synthetic/self",
+      "source": "synthetic",
+      "score": 100.0,
+      "label": "good",
+      "predicted": "good"
+    },
+    {
+      "pair_id": "synthetic/mirrored",
+      "source": "synthetic",
+      "score": 97.4,
+      "label": "good",
+      "predicted": "good"
+    },
+    {
+      "pair_id": "synthetic/shift_0.1",
+      "source": "synthetic",
+      "score": 99.3,
+      "label": "good",
+      "predicted": "good"
+    },
+    {
+      "pair_id": "synthetic/shift_0.7",
+      "source": "synthetic",
+      "score": 59.9,
+      "label": "different",
+      "predicted": "different"
+    },
+    {
+      "pair_id": "synthetic/shift_1.5",
+      "source": "synthetic",
+      "score": 57.6,
+      "label": "different",
+      "predicted": "different"
+    }
+  ]
+}

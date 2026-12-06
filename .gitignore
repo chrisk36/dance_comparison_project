@@ -1,7 +1,24 @@
-node_modules/
-dist/
+# Python
 .venv/
 __pycache__/
+*.pyc
 .pytest_cache/
+
+# Large / local-only artifacts
+models/*.task
+outputs/
+test_videos/
 data/
 .env
+
+# Frontend
+node_modules/
+dist/
+frontend/node_modules/
+frontend/dist/
+
+.DS_Store
+
+# Claude / docs (kept local only)
+*.md
+.claude/
