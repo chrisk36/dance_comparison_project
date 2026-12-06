@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
-import { getCalibration, getJob, getPoses, getResults, mediaUrl } from './api'
+import { addPair, getCalibration, getDancers, getJob, getPoses, getResults, mediaUrl } from './api'
 import ComparisonPlayer from './components/ComparisonPlayer/ComparisonPlayer'
 import LoadingScreen from './components/LoadingScreen'
 import UploadPanel from './components/UploadPanel'
-import type { Calibration, JobStatus, Poses, Results } from './types'
+import type { Calibration, Dancers, JobStatus, Poses, Results } from './types'
 
 // The job id lives in the URL (?job=…) so a reload or shared link reopens the results.
 function jobFromUrl(): string | null {
@@ -17,6 +17,10 @@ export default function App() {
   const [results, setResults] = useState<Results | null>(null)
   const [poses, setPoses] = useState<Poses | null>(null)
   const [calibration, setCalibration] = useState<Calibration | null>(null)
+  const [dancers, setDancers] = useState<Dancers | null>(null)
+  const [pair, setPair] = useState<string | null>(null) // "<reference>-<comparison>"; null for jobs without dancer data
+  const [ready, setReady] = useState(false) // the job is done: results can be loaded
+  const [pairBusy, setPairBusy] = useState(false)
   const [version, setVersion] = useState(0) // bump to reload results after a re-score
   const [error, setError] = useState<string | null>(null)
 
@@ -31,7 +35,36 @@ export default function App() {
     setStatus(null)
     setResults(null)
     setPoses(null)
+    setDancers(null)
+    setPair(null)
+    setReady(false)
     setError(null)
+  }
+
+  // Pick a reference/comparison dancer pairing; one that isn't scored yet is scored first (a few seconds).
+  async function pickPair(r: number, c: number) {
+    if (!jobId || pairBusy) return
+    const key = `${r}-${c}`
+    if (key === pair) return
+    if (!dancers?.pairs.some((p) => p.reference === r && p.comparison === c)) {
+      setPairBusy(true)
+      try {
+        await addPair(jobId, r, c)
+        for (;;) {
+          await new Promise((res) => setTimeout(res, 500))
+          const s = await getJob(jobId)
+          if (s.status === 'error') throw new Error(s.error ?? 'Scoring this pairing failed')
+          if (s.status === 'done') break
+        }
+        setDancers(await getDancers(jobId))
+      } catch (err) {
+        setError(String(err))
+        return
+      } finally {
+        setPairBusy(false)
+      }
+    }
+    setPair(key)
   }
 
   // Poll the job until it is done, then load results.
@@ -45,13 +78,13 @@ export default function App() {
         if (cancelled) return
         setStatus(s)
         if (s.status === 'done') {
-          // Pose data and calibration are optional extras: the player works without them.
-          const [r, p, c] = await Promise.all([getResults(jobId), getPoses(jobId).catch(() => null),
-            getCalibration().catch(() => null)])
+          // Dancer data and calibration are optional extras: the player works without them.
+          const [d, c] = await Promise.all([getDancers(jobId).catch(() => null), getCalibration().catch(() => null)])
           if (cancelled) return
-          setPoses(p)
+          setDancers(d)
           setCalibration(c)
-          setResults(r)
+          setPair((cur) => cur ?? d?.primary ?? null)
+          setReady(true)
         }
         else if (s.status === 'error') setError(s.error ?? 'Analysis failed')
         else timer = window.setTimeout(poll, 800)
@@ -65,6 +98,20 @@ export default function App() {
       window.clearTimeout(timer)
     }
   }, [jobId, version])
+
+  // Load the selected pairing's results and keypoints (again after a re-score).
+  useEffect(() => {
+    if (!jobId || !ready) return
+    let cancelled = false
+    Promise.all([getResults(jobId, pair), getPoses(jobId, pair).catch(() => null)])
+      .then(([r, p]) => {
+        if (cancelled) return
+        setPoses(p)
+        setResults(r)
+      })
+      .catch((err) => !cancelled && setError(String(err)))
+    return () => { cancelled = true }
+  }, [jobId, ready, pair, version])
 
   // Landing page (restored "motion" design) is full-width with its own header.
   if (!jobId) return <UploadPanel onJobCreated={startJob} />
@@ -101,6 +148,10 @@ export default function App() {
       {results && (
         <ComparisonPlayer
           jobId={jobId}
+          dancers={dancers}
+          pair={pair}
+          pairBusy={pairBusy}
+          onPickPair={pickPair}
           results={results}
           poses={poses}
           calibration={calibration}

@@ -3,7 +3,7 @@ import { getCoaching, requestCoaching } from '../../api'
 import type { CoachingStatus, Results } from '../../types'
 
 /** Loads coaching for a job, polls while it is being generated, refetches when results change. */
-export function useCoaching(jobId: string, results: Results) {
+export function useCoaching(jobId: string, results: Results, pair?: string | null) {
   const [state, setState] = useState<CoachingStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [version, setVersion] = useState(0) // bump to restart polling after a request
@@ -11,7 +11,7 @@ export function useCoaching(jobId: string, results: Results) {
   useEffect(() => {
     let cancelled = false
     let timer: number | undefined
-    const tick = () => getCoaching(jobId).then((s) => {
+    const tick = () => getCoaching(jobId, pair).then((s) => {
       if (cancelled) return
       setState(s)
       if (s.status === 'running') timer = window.setTimeout(tick, 800)
@@ -21,18 +21,18 @@ export function useCoaching(jobId: string, results: Results) {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [jobId, results, version]) // results change after a re-score -> the coaching may be stale
+  }, [jobId, pair, results, version]) // results change after a re-score -> the coaching may be stale
 
   const generate = useCallback(async (force: boolean) => {
     setError(null)
     setState({ status: 'running' })
     try {
-      await requestCoaching(jobId, force)
+      await requestCoaching(jobId, force, pair)
     } catch (e) {
       setError(String(e))
     }
     setVersion((v) => v + 1)
-  }, [jobId])
+  }, [jobId, pair])
 
   return { state, error, generate }
 }

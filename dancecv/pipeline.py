@@ -12,12 +12,12 @@ import numpy as np
 from dancecv import debug_viz
 from dancecv.config import Params
 from dancecv.contract import (
-    BODY_PARTS, Alignment, Explanation, FreestyleMarks, Frames, Media, MirrorSpan, Mirroring, Results, Segment, Span, load_alignment,
+    BODY_PARTS, Alignment, DancerPair, DancerTrack, Dancers, Explanation, FreestyleMarks, Frames, Media, MirrorSpan, Mirroring, Results, Segment, Span, VideoDancers, load_alignment, pair_key,
 )
 from dancecv.explain import Explainer, SegmentExplanation, frames_flagged_pct
 from dancecv import freestyle as fs_mod
 from dancecv.normalize import JOINT_NAMES, clean
-from dancecv.pose import extract_poses
+from dancecv.pose import torso_centre, extract_poses
 from dancecv.scoring import LIMB_NAMES, LIMBS, SHAPES, MirrorDecision, ScoreSeries, score_with_mirroring
 from dancecv.segments import RawSegment, find_no_pose, find_segments
 from dancecv.alignment.audio import COMPARISON_CLIP, REFERENCE_CLIP, export_clips
@@ -181,13 +181,51 @@ def build_results(a: Analysis, al: Alignment, media: Media, params: Params, fps:
     return results
 
 
+def default_pairs(n_ref: int, n_comp: int) -> list[tuple[int, int]]:
+    """Who is scored against whom unless the user picks: one reference dancer is the model for every
+    comparison dancer; with several on both sides, they pair up left to right."""
+    if n_ref == 1:
+        return [(0, c) for c in range(n_comp)]
+    return [(i, i) for i in range(min(n_ref, n_comp))]
+
+
+def pair_dir(out_dir: Path, primary: str, key: str) -> Path:
+    """Where a pair's results live: the primary pair in the job directory, the others under pairs/."""
+    return out_dir if key == primary else out_dir / "pairs" / key
+
+
+def load_dancers(out_dir: Path) -> Optional[Dancers]:
+    f = Path(out_dir) / "dancers.json"
+    return Dancers.model_validate_json(f.read_text()) if f.exists() else None
+
+
+def _video_dancers(seq, max_people: int) -> VideoDancers:
+    present = np.isfinite(seq.kp[:, :, [11, 12, 23, 24], 0]).any(axis=2)  # (T, P)
+    tracks = []
+    for p in range(seq.kp.shape[1]):
+        centre = []
+        for t in range(len(seq)):
+            c = torso_centre(seq.kp[t, p]) if present[t, p] else None
+            centre.append(None if c is None else [round(float(c[0]) / seq.width, 3), round(float(c[1]) / seq.height, 3)])
+        tracks.append(DancerTrack(id=p, label=f"Dancer {p + 1}", presence=round(float(present[:, p].mean()), 3),
+                                  centre=centre))
+    return VideoDancers(max_people=max_people, dancers=tracks)
+
+
 def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = None,
                        params: Optional[Params] = None, debug: bool = True,
                        progress: Optional[Progress] = None,
-                       freestyle: Optional[FreestyleMarks] = None) -> Results:
+                       freestyle: Optional[FreestyleMarks] = None,
+                       reference_dancers: Optional[int] = None, comparison_dancers: Optional[int] = None,
+                       pairs: Optional[list[tuple[int, int]]] = None) -> Results:
     """Score the comparison video against the reference. Writes <out_dir>/results.json.
 
     freestyle: sections a person marked/rejected; default: <out_dir>/freestyle.json if present.
+    reference_dancers / comparison_dancers: how many people to track in each video (default: what
+        <out_dir>/dancers.json says, else 1).
+    pairs: (reference dancer, comparison dancer) pairings to score (default: default_pairs). The
+        first new pair in a fresh job is the primary one: its results.json is <out_dir>/results.json
+        and the others are written to <out_dir>/pairs/<ref>-<comp>/. Returns the first pair's results.
     """
     params = params or Params()
     alignment_path = Path(alignment_path)
@@ -196,7 +234,9 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
     report = progress or (lambda stage, frac: None)
 
     al = load_alignment(alignment_path)
-    marks = freestyle if freestyle is not None else load_freestyle_marks(out_dir)
+    previous = load_dancers(out_dir)
+    n_ref = reference_dancers or (previous.reference.max_people if previous else 1)
+    n_comp = comparison_dancers or (previous.comparison.max_people if previous else 1)
 
     # 1. Frame-locked trimmed clips (use the alignment step's if it made them).
     report("trim", 0.0)
@@ -207,15 +247,53 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
         ref_clip, comp_clip = str(out_dir / REFERENCE_CLIP), str(out_dir / COMPARISON_CLIP)
 
     # 2. Pose extraction (cached per file).
-    ref_pose = extract_poses(ref_clip, params.model, progress=lambda f: report("pose", 0.5 * f))
-    comp_pose = extract_poses(comp_clip, params.model, progress=lambda f: report("pose", 0.5 + 0.5 * f))
+    ref_pose = extract_poses(ref_clip, params.model, progress=lambda f: report("pose", 0.5 * f), max_people=n_ref)
+    comp_pose = extract_poses(comp_clip, params.model, progress=lambda f: report("pose", 0.5 + 0.5 * f),
+                              max_people=n_comp)
 
+    fps = TARGET_FPS
+    dancers = Dancers(reference=_video_dancers(ref_pose, n_ref), comparison=_video_dancers(comp_pose, n_comp),
+                      primary=previous.primary if previous else "", pairs=list(previous.pairs) if previous else [])
+    n_r, n_c = len(dancers.reference.dancers), len(dancers.comparison.dancers)
+    todo = pairs if pairs is not None else default_pairs(n_r, n_c)
+    for r, c in todo:
+        if not (0 <= r < n_r and 0 <= c < n_c):
+            raise ValueError(f"There is no dancer {r + 1} in the reference / dancer {c + 1} in the comparison video.")
+    if not todo:
+        raise ValueError("No dancers were found to compare.")
+    if not dancers.primary:
+        dancers.primary = pair_key(*todo[0])
+
+    first: Optional[Results] = None
+    for k, (r, c) in enumerate(todo):
+        key = pair_key(r, c)
+        target = pair_dir(out_dir, dancers.primary, key)
+        target.mkdir(parents=True, exist_ok=True)
+        lo, hi = k / len(todo), (k + 1) / len(todo)
+        results = _score_pair(
+            al, params, fps, ref_clip, comp_clip, ref_pose, comp_pose, r, c, target,
+            freestyle if (freestyle is not None and key == dancers.primary) else load_freestyle_marks(target),
+            debug and key == dancers.primary,
+            lambda stage, frac, lo=lo, hi=hi: report(stage, lo + (hi - lo) * frac))
+        dancers.pairs = [p for p in dancers.pairs if pair_key(p.reference, p.comparison) != key]
+        dancers.pairs.append(DancerPair(reference=r, comparison=c, overall_score=results.overall_score))
+        first = first or results
+    dancers.pairs.sort(key=lambda p: (p.reference, p.comparison))
+    tmp = out_dir / "dancers.json.tmp"
+    tmp.write_text(dancers.model_dump_json())
+    tmp.replace(out_dir / "dancers.json")
+    report("done", 1.0)
+    return first
+
+
+def _score_pair(al: Alignment, params: Params, fps: float, ref_clip: str, comp_clip: str, ref_pose, comp_pose,
+                r: int, c: int, out_dir: Path, marks: FreestyleMarks, debug: bool, report: Progress) -> Results:
+    """Score reference dancer r against comparison dancer c; write results.json (+ poses.json) to out_dir."""
     # 3. Pair frames N <-> N; normalise; score both orientations.
     report("scoring", 0.0)
-    fps = TARGET_FPS
     T = min(len(ref_pose), len(comp_pose))
-    ref_c = clean(ref_pose.kp[:T], params)
-    comp_c = clean(comp_pose.kp[:T], params)
+    ref_c = clean(ref_pose.kp[:T], params, person=r)
+    comp_c = clean(comp_pose.kp[:T], params, person=c)
     # 4. Score, freestyle, segments and explanations.
     a = analyse(ref_c.pts, comp_c.pts, fps, params, marks, al.alignment_confidence)
     decision, s, segs, smooth, no_pose = a.decision, a.series, a.segs, a.smooth, a.no_pose
@@ -242,5 +320,4 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
     tmp = out_dir / "results.json.tmp"  # atomic: the UI may read while a re-score writes
     tmp.write_text(results.to_json())
     tmp.replace(out_dir / "results.json")
-    report("done", 1.0)
     return results

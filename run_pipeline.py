@@ -15,7 +15,7 @@ from pathlib import Path
 from dancecv.alignment.audio import align
 from dancecv.config import REPO_ROOT, Params
 from dancecv.contract import FreestyleMarks, Span
-from dancecv.pipeline import run_from_alignment
+from dancecv.pipeline import load_dancers, run_from_alignment
 
 
 def summarize(results, out_dir: Path) -> None:
@@ -51,12 +51,21 @@ def main() -> None:
     ap.add_argument("--freestyle", action="append", default=[], metavar="START-END",
                     help="leave a freestyle section out of the score (seconds in the trimmed clip); repeatable")
     ap.add_argument("--no-auto-freestyle", action="store_true", help="don't detect freestyle sections")
+    ap.add_argument("--ref-dancers", type=int, default=None, metavar="N", help="people to track in the reference video")
+    ap.add_argument("--comp-dancers", type=int, default=None, metavar="N", help="people to track in the comparison video")
+    ap.add_argument("--pair", action="append", default=[], metavar="R-C",
+                    help="score reference dancer R against comparison dancer C (1-based, left to right); repeatable. "
+                         "Default: one reference dancer vs everyone, or dancers matched left to right")
     args = ap.parse_args()
 
     try:
         marked = [Span(start=float(a), end=float(b)) for a, b in (f.split("-", 1) for f in args.freestyle)]
     except ValueError:
         ap.error("--freestyle takes START-END in seconds, e.g. 10.5-14")
+    try:
+        pairs = [(int(a) - 1, int(b) - 1) for a, b in (p.split("-", 1) for p in args.pair)] or None
+    except ValueError:
+        ap.error("--pair takes R-C, e.g. 1-2")
     marks = FreestyleMarks(auto_detect=not args.no_auto_freestyle, marked=marked)
 
     params = Params(model=args.model)
@@ -80,8 +89,15 @@ def main() -> None:
             last["stage"] = stage
 
     results = run_from_alignment(alignment_path, out_dir, params, debug=not args.no_debug, progress=progress,
-                                 freestyle=marks)
+                                 freestyle=marks, reference_dancers=args.ref_dancers,
+                                 comparison_dancers=args.comp_dancers, pairs=pairs)
     summarize(results, out_dir)
+    dancers = load_dancers(out_dir)
+    if dancers and len(dancers.pairs) > 1:
+        print("dancer pairings (reference dancer - comparison dancer: score):")
+        for p in dancers.pairs:
+            print(f"  {p.reference + 1}-{p.comparison + 1}: {p.overall_score}")
+        print(f"each pairing's results: {out_dir}/pairs/<R>-<C>/results.json (0-based; the primary one is {out_dir}/results.json)")
     print(f"done in {time.time() - t0:.1f}s")
 
 

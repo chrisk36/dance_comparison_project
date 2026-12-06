@@ -15,6 +15,8 @@ interface Message extends ChatTurn {
 
 interface Props {
   jobId: string
+  /** Dancer pairing being coached (its own chat history). */
+  pair?: string | null
   results: Results
   coaching: CoachingHandle
   time: number
@@ -34,8 +36,9 @@ function loadChat(jobId: string): Message[] {
 }
 
 /** The Coach tab: tips for the moment on screen, the overall picture, and a chat that knows where you are. */
-export default function CoachPanel({ jobId, results, coaching, time, onSeek }: Props) {
-  const [messages, setMessages] = useState<Message[]>(() => loadChat(jobId))
+export default function CoachPanel({ jobId, pair, results, coaching, time, onSeek }: Props) {
+  const chatKey = pair ? `${jobId}:${pair}` : jobId
+  const [messages, setMessages] = useState<Message[]>(() => loadChat(chatKey))
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -48,8 +51,8 @@ export default function CoachPanel({ jobId, results, coaching, time, onSeek }: P
   const segment = segIndex >= 0 ? results.segments[segIndex] : null
 
   useEffect(() => {
-    localStorage.setItem(`chat:${jobId}`, JSON.stringify(messages.slice(-MAX_HISTORY * 2)))
-  }, [jobId, messages])
+    localStorage.setItem(`chat:${chatKey}`, JSON.stringify(messages.slice(-MAX_HISTORY * 2)))
+  }, [chatKey, messages])
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
@@ -66,7 +69,7 @@ export default function CoachPanel({ jobId, results, coaching, time, onSeek }: P
     setPending(true)
     try {
       const history = next.slice(-MAX_HISTORY).map(({ role, text }) => ({ role, text }))
-      const { text: answer, ...reply } = await askCoach(jobId, history, time, null)
+      const { text: answer, ...reply } = await askCoach(jobId, history, time, null, pair)
       setMessages((m) => [...m, { role: 'assistant', text: answer, reply }])
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

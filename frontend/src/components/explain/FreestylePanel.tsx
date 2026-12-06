@@ -5,6 +5,7 @@ import type { FreestyleMarks, FreestyleSpan, Results, Span } from '../../types'
 
 interface Props {
   jobId: string
+  pair?: string | null
   results: Results
   time: number
   duration: number
@@ -20,7 +21,7 @@ const round = (t: number) => Math.round(t * 100) / 100
  * Freestyle sections: detected ones (left out, or only suggested) and ones a person marks.
  * Every change is saved to <job>/freestyle.json and the job is re-scored.
  */
-export default function FreestylePanel({ jobId, results, time, duration, onSeek, onRescored }: Props) {
+export default function FreestylePanel({ jobId, pair, results, time, duration, onSeek, onRescored }: Props) {
   const [marks, setMarks] = useState<FreestyleMarks | null>(null)
   const [start, setStart] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
@@ -29,15 +30,15 @@ export default function FreestylePanel({ jobId, results, time, duration, onSeek,
 
   useEffect(() => {
     let cancelled = false
-    getFreestyle(jobId).then((m) => !cancelled && setMarks(m)).catch((e) => !cancelled && setError(String(e)))
+    getFreestyle(jobId, pair).then((m) => !cancelled && setMarks(m)).catch((e) => !cancelled && setError(String(e)))
     return () => { cancelled = true }
-  }, [jobId])
+  }, [jobId, pair])
 
   async function apply(next: FreestyleMarks) {
     setBusy(true)
     setError(null)
     try {
-      await putFreestyle(jobId, next)
+      await putFreestyle(jobId, next, pair)
       setMarks(next)
       for (;;) { // poses are cached, so this takes a second or two
         await new Promise((r) => setTimeout(r, 400))

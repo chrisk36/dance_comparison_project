@@ -163,6 +163,41 @@ class FreestyleMarks(BaseModel):
         return cover >= 0.5 * (end - start)
 
 
+class DancerTrack(BaseModel):
+    """One person followed through a clip (dancers are numbered left to right)."""
+
+    id: int
+    label: str  # "Dancer 1"
+    presence: float  # share of frames the person was tracked, 0..1
+    centre: list[Optional[list[float]]]  # per frame [x, y] of the torso, 0..1 of the picture; null if unseen
+
+
+class VideoDancers(BaseModel):
+    max_people: int  # how many people the uploader said are in this video
+    dancers: list[DancerTrack]
+
+
+class DancerPair(BaseModel):
+    """A reference dancer matched with a comparison dancer, scored as its own results.json."""
+
+    reference: int
+    comparison: int
+    overall_score: Optional[float] = None
+
+
+class Dancers(BaseModel):
+    """<job>/dancers.json: who is in each video and which pairings have been scored."""
+
+    reference: VideoDancers
+    comparison: VideoDancers
+    primary: str  # pair key "<reference>-<comparison>" whose results.json sits in the job directory
+    pairs: list[DancerPair]
+
+
+def pair_key(reference: int, comparison: int) -> str:
+    return f"{reference}-{comparison}"
+
+
 class Media(BaseModel):
     reference_trimmed: str
     comparison_trimmed: str

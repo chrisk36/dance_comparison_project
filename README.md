@@ -45,6 +45,8 @@ Command line, without the UI:
    Each moment lists every problem found: timing (early/late beyond the tolerance), limb angles measured at the corrected timing, body shapes, arms or legs swapped, a section danced mirrored, and moves missed or held.
 4. **Explain and coach** (`dancecv/explain.py`, `facts.py`, `coach.py`): measured reasons for the score, and advice whose every tip cites the facts it is based on.
 
+**Several dancers.** Say how many people dance in each video (up to 4) when uploading. Each is tracked through the video and numbered left to right, and every pairing is scored separately: one reference dancer is compared with everyone in the comparison video, or with several on both sides they pair up left to right. Pick who matches whom in the app (the "Match dancers" menus, or click a numbered dancer in a video); a pairing that isn't scored yet is scored in a few seconds. Each pairing has its own score, moments, freestyle sections and coaching. On the command line: `--ref-dancers 1 --comp-dancers 3 [--pair 1-2]`. Multi-person tracking detects every frame afresh (about 1.7x slower than a solo video).
+
 Inputs are a video file or a public TikTok link (downloaded with yt-dlp) per side.
 
 ## Where things are defined

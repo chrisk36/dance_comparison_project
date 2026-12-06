@@ -172,6 +172,7 @@ export type JobState = 'queued' | 'downloading' | 'aligning' | 'pose' | 'scoring
 
 /** GET /api/limits (dancecv/config.py). */
 export interface Limits {
+  max_dancers: number
   max_upload_mb: number
   min_video_seconds: number
   max_video_seconds: number
@@ -249,3 +250,31 @@ export type CoachingStatus =
   | { status: 'none' | 'running' }
   | { status: 'error'; error: string }
   | { status: 'done'; coaching: Coaching; stale: boolean }
+
+// ----- Several dancers (dancecv/contract.py) -----
+export interface DancerTrack {
+  id: number
+  label: string
+  presence: number
+  /** Per frame [x, y] of the torso as a 0..1 share of the picture; null where the dancer isn't seen. */
+  centre: ([number, number] | null)[]
+}
+
+export interface VideoDancers {
+  max_people: number
+  dancers: DancerTrack[]
+}
+
+export interface DancerPair {
+  reference: number
+  comparison: number
+  overall_score: number | null
+}
+
+export interface Dancers {
+  reference: VideoDancers
+  comparison: VideoDancers
+  /** Pair key "<reference>-<comparison>" (0-based) whose results are the default. */
+  primary: string
+  pairs: DancerPair[]
+}

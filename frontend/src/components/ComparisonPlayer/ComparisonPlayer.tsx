@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Pause, Play } from 'lucide-react'
-import type { Calibration, Poses, Results, Segment } from '../../types'
+import type { Calibration, Dancers, Poses, Results, Segment } from '../../types'
 import { LEVEL_COLOR, LEVEL_LABEL } from '../../syncColor'
 import { RATING_LABEL, RATING_STYLE, verdict } from '../../calibration'
 import { MomentCoaching } from '../explain/Coaching'
@@ -11,6 +11,8 @@ import WholeVideoNotes from '../explain/WholeVideoNotes'
 import ScoreExplanation from '../explain/ScoreExplanation'
 import SegmentDetail from '../explain/SegmentDetail'
 import PoseOverlay from '../pose/PoseOverlay'
+import DancerBadges from './DancerBadges'
+import DancerPicker from './DancerPicker'
 import PartHeatmap from './PartHeatmap'
 import { buildSyncTrack } from './syncTrack'
 import SegmentList from './SegmentList'
@@ -22,6 +24,13 @@ type Tab = 'coach' | 'moments' | 'score' | 'more'
 
 interface Props {
   jobId: string
+  /** Who is in each video; null (or one dancer per video) hides the dancer matching. */
+  dancers: Dancers | null
+  /** Selected pairing "<reference>-<comparison>" (0-based), or null for a job without dancer data. */
+  pair: string | null
+  /** A newly picked pairing is being scored. */
+  pairBusy: boolean
+  onPickPair(reference: number, comparison: number): void
   results: Results
   poses: Poses | null
   calibration: Calibration | null
@@ -32,7 +41,7 @@ interface Props {
 }
 
 /** The two trimmed clips side by side, with a live in-sync colour, the flagged moments and why. */
-export default function ComparisonPlayer({ jobId, results, poses, calibration, referenceUrl, comparisonUrl, onRescored }: Props) {
+export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPickPair, results, poses, calibration, referenceUrl, comparisonUrl, onRescored }: Props) {
   const { refVideo, compVideo, playing, play, pause, seek, frame, time, duration } = useSyncedVideos(results.fps)
   const track = useMemo(() => buildSyncTrack(results), [results])
   const [mirrorComp, setMirrorComp] = useState(results.mirrored.global)
@@ -42,7 +51,9 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
   const [selected, setSelected] = useState<number | null>(results.segments.length ? 0 : null)
   // Re-scoring can change the segments: fall back to none if the selection no longer exists.
   const selectedSegment = selected === null ? null : results.segments[selected] ?? null
-  const coaching = useCoaching(jobId, results)
+  const coaching = useCoaching(jobId, results, pair)
+  const [selRef, selComp] = pair ? pair.split('-').map(Number) : [0, 0]
+  const multi = dancers && (dancers.reference.dancers.length > 1 || dancers.comparison.dancers.length > 1)
   const rating = results.overall_score !== null && calibration ? verdict(results.overall_score, calibration) : null
 
   const level = track[Math.min(frame, track.length - 1)] ?? 'none'
@@ -121,6 +132,10 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
           </div>
         </header>
 
+        {dancers && multi && (
+          <DancerPicker dancers={dancers} reference={selRef} comparison={selComp} busy={pairBusy} onChange={onPickPair} />
+        )}
+
         <div className="grid grid-cols-2 gap-3">
           <figure className="space-y-1.5">
             <div className={videoBox} style={glow}>
@@ -128,6 +143,10 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
                 className={videoH} />
               {poses && showPoses && (
                 <PoseOverlay poses={poses} results={results} which="reference" frame={frame} flipped={false} />
+              )}
+              {dancers && poses && dancers.reference.dancers.length > 1 && (
+                <DancerBadges dancers={dancers.reference} width={poses.reference.width} height={poses.reference.height}
+                  frame={frame} selected={selRef} flipped={false} onPick={(id) => onPickPair(id, selComp)} />
               )}
             </div>
             <figcaption className="text-xs text-slate-400">Reference</figcaption>
@@ -138,6 +157,10 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
                 className={videoH} style={mirrorComp ? { transform: 'scaleX(-1)' } : undefined} />
               {poses && showPoses && (
                 <PoseOverlay poses={poses} results={results} which="comparison" frame={frame} flipped={mirrorComp} />
+              )}
+              {dancers && poses && dancers.comparison.dancers.length > 1 && (
+                <DancerBadges dancers={dancers.comparison} width={poses.comparison.width} height={poses.comparison.height}
+                  frame={frame} selected={selComp} flipped={mirrorComp} onPick={(id) => onPickPair(selRef, id)} />
               )}
             </div>
             <figcaption className="flex items-center justify-between text-xs text-slate-400">
@@ -207,7 +230,7 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
         </nav>
 
         <div className="@container min-h-0 flex-1" hidden={tab !== 'coach'}>
-          <CoachPanel jobId={jobId} results={results} coaching={coaching} time={time} onSeek={seek} />
+          <CoachPanel key={pair} jobId={jobId} pair={pair} results={results} coaching={coaching} time={time} onSeek={seek} />
         </div>
 
         <div className="@container min-h-0 flex-1 space-y-4 overflow-y-auto p-4" hidden={tab !== 'moments'}>
@@ -227,7 +250,7 @@ export default function ComparisonPlayer({ jobId, results, poses, calibration, r
         </div>
 
         <div className="@container min-h-0 flex-1 space-y-4 overflow-y-auto p-4" hidden={tab !== 'more'}>
-          <FreestylePanel jobId={jobId} results={results} time={time} duration={duration} onSeek={seek}
+          <FreestylePanel jobId={jobId} pair={pair} results={results} time={time} duration={duration} onSeek={seek}
             onRescored={onRescored} />
         </div>
       </aside>
