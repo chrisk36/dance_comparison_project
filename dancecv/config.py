@@ -12,6 +12,7 @@ CACHE_DIR = REPO_ROOT / "outputs" / "cache"
 MIN_VIDEO_SECONDS = 3.0
 MAX_VIDEO_SECONDS = 180.0
 MAX_UPLOAD_MB = 150
+MAX_DANCERS = 4  # people tracked per video when the uploader says there are several
 
 
 @dataclass

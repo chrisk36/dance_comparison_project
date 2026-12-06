@@ -163,6 +163,60 @@ class FreestyleMarks(BaseModel):
         return cover >= 0.5 * (end - start)
 
 
+class DancerTrack(BaseModel):
+    """One person followed through a clip (dancers are numbered left to right)."""
+
+    id: int
+    label: str  # "Dancer 1"
+    presence: float  # share of frames the person was tracked, 0..1
+    centre: list[Optional[list[float]]]  # per frame [x, y] of the torso, 0..1 of the picture; null if unseen
+
+
+class Seed(BaseModel):
+    """A click on one dancer at one moment: tracking starts from it and follows that person."""
+
+    time: float = Field(ge=0)  # trimmed-clip seconds
+    x: float = Field(ge=0, le=1)  # position in the picture, 0..1 (unmirrored)
+    y: float = Field(ge=0, le=1)
+
+
+SEED_MOMENT_S = 0.3  # clicks closer in time than this were made on the same frame
+
+
+def dancers_in(seeds: list[Seed]) -> int:
+    """How many dancers a list of clicks picks: the clicks made at the first moment. Clicking again at
+    a later moment (to correct drift) repeats the same dancers in the same order."""
+    return sum(1 for s in seeds if abs(s.time - seeds[0].time) <= SEED_MOMENT_S) if seeds else 0
+
+
+class VideoDancers(BaseModel):
+    max_people: int  # how many dancers the uploader said are in this video: the most that can be picked by clicking
+    dancers: list[DancerTrack]
+    # Clicks that picked the dancers (dancer N = Nth seed); empty = found automatically, left to right.
+    seeds: list[Seed] = Field(default_factory=list)
+
+
+class DancerPair(BaseModel):
+    """A reference dancer matched with a comparison dancer, scored as its own results.json."""
+
+    reference: int
+    comparison: int
+    overall_score: Optional[float] = None
+
+
+class Dancers(BaseModel):
+    """<job>/dancers.json: who is in each video and which pairings have been scored."""
+
+    reference: VideoDancers
+    comparison: VideoDancers
+    primary: str  # pair key "<reference>-<comparison>" whose results.json sits in the job directory
+    pairs: list[DancerPair]
+
+
+def pair_key(reference: int, comparison: int) -> str:
+    return f"{reference}-{comparison}"
+
+
 class Media(BaseModel):
     reference_trimmed: str
     comparison_trimmed: str

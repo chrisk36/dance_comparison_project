@@ -123,7 +123,8 @@ def test_limits_come_from_config(client):
     from dancecv import config
     assert client.get("/api/limits").json() == {"max_upload_mb": config.MAX_UPLOAD_MB,
                                                 "min_video_seconds": config.MIN_VIDEO_SECONDS,
-                                                "max_video_seconds": config.MAX_VIDEO_SECONDS}
+                                                "max_video_seconds": config.MAX_VIDEO_SECONDS,
+                                                "max_dancers": config.MAX_DANCERS}
 
 
 def test_results_params_filled_from_defaults(client):
