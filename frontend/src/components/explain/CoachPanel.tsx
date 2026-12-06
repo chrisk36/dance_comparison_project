@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, MapPin, RotateCcw, Sparkles } from 'lucide-react'
 import { askCoach } from '../../api'
 import { formatTime } from '../../format'
@@ -17,8 +17,8 @@ interface Props {
   jobId: string
   /** Dancer pairing being coached (its own chat history). */
   pair?: string | null
-  /** Which dancers this coaching is about, e.g. "Reference 1 ↔ You 2"; only given when a video has several. */
-  pairLabel?: string | null
+  /** Chooser for which pairing is coached; only given when a video has several dancers. */
+  pairPicker?: ReactNode
   results: Results
   coaching: CoachingHandle
   time: number
@@ -38,7 +38,7 @@ function loadChat(jobId: string): Message[] {
 }
 
 /** The Coach tab: tips for the moment on screen, the overall picture, and a chat that knows where you are. */
-export default function CoachPanel({ jobId, pair, pairLabel, results, coaching, time, onSeek }: Props) {
+export default function CoachPanel({ jobId, pair, pairPicker, results, coaching, time, onSeek }: Props) {
   const chatKey = pair ? `${jobId}:${pair}` : jobId
   const [messages, setMessages] = useState<Message[]>(() => loadChat(chatKey))
   const [draft, setDraft] = useState('')
@@ -85,11 +85,6 @@ export default function CoachPanel({ jobId, pair, pairLabel, results, coaching, 
   return (
     <div className="flex h-full flex-col">
       <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
-        {pairLabel && (
-          <p className="text-[11px] text-slate-400" title="Coaching and chat are about this pairing. Pick another in Match dancers.">
-            Coaching for <span className="font-medium text-slate-600">{pairLabel}</span>
-          </p>
-        )}
         <section className="space-y-2">
           <SectionTitle>At {formatTime(time)}</SectionTitle>
           {segment && moment ? (
@@ -162,6 +157,12 @@ export default function CoachPanel({ jobId, pair, pairLabel, results, coaching, 
 
       <form onSubmit={(e) => { e.preventDefault(); void send(draft) }}
         className="space-y-2 border-t border-line bg-page/60 p-3">
+        {pairPicker && (
+          <div className="space-y-1.5 border-b border-line pb-3">
+            <p className="text-[11px] text-slate-400">Tips and chat are about this pairing: choose whose to see</p>
+            {pairPicker}
+          </div>
+        )}
         {messages.length === 0 && (
           <div className="flex flex-wrap gap-1.5">
             {SUGGESTIONS.map((s) => (
