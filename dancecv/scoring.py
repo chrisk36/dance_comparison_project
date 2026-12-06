@@ -75,6 +75,44 @@ class ScoreSeries:
         return float(np.nanmean(self.score)) if np.isfinite(self.score).any() else float("nan")
 
 
+def score_at_lag(u_ref: np.ndarray, u_comp: np.ndarray, k: int, weights: np.ndarray,
+                 params: Params) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Score ref frame t against comp frame t+k for every t (no lag search).
+
+    u_ref, u_comp: (T, L, 2) limb unit vectors. Returns (frame score (T,), limb angle error in
+    degrees (T, L), limb score 0..1 (T, L)); NaN where comp frame t+k does not exist or the
+    frame is not scorable.
+    """
+    T = min(len(u_ref), len(u_comp))
+    L = u_ref.shape[1]
+    frame = np.full(T, np.nan)
+    err_deg = np.full((T, L), np.nan)
+    limb_score = np.full((T, L), np.nan)
+    lo, hi = max(0, -k), min(T, T - k)
+    if hi <= lo:
+        return frame, err_deg, limb_score
+    theta_free = np.deg2rad(params.theta_free_deg)
+    theta_max = np.deg2rad(params.theta_max_deg)
+    total_w = LIMB_WEIGHTS.sum()
+    a = u_ref[lo:hi]
+    b = u_comp[lo + k:hi + k]
+    cos = np.clip(np.sum(a * b, axis=2), -1.0, 1.0)  # NaN propagates
+    err = np.arccos(cos)  # (n, L) radians
+    limb_s = np.clip(1.0 - (err - theta_free) / (theta_max - theta_free), 0.0, 1.0)
+    valid = ~np.isnan(limb_s)
+    # Scorable = enough of the body visible (base weights); average with motion weights.
+    enough = np.where(valid, LIMB_WEIGHTS, 0.0).sum(axis=1) >= params.min_valid_weight_frac * total_w
+    w = np.where(valid, weights, 0.0)
+    frame[lo:hi] = np.where(
+        enough,
+        100.0 * np.sum(np.where(valid, limb_s, 0.0) * w, axis=1) / np.maximum(w.sum(axis=1), 1e-9),
+        np.nan,
+    )
+    err_deg[lo:hi] = np.rad2deg(err)
+    limb_score[lo:hi] = limb_s
+    return frame, err_deg, limb_score
+
+
 def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: Params) -> ScoreSeries:
     """Score ref frame t against comp frame t+k, k within +-lag_window_s.
 
@@ -86,9 +124,6 @@ def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: 
     u_comp = limb_units(comp_pts[:T])
     W = int(round(params.lag_window_s * fps))
     L = len(LIMBS)
-    theta_free = np.deg2rad(params.theta_free_deg)
-    theta_max = np.deg2rad(params.theta_max_deg)
-    total_w = LIMB_WEIGHTS.sum()
     weights = motion_weights(u_ref, params)
 
     lags = np.arange(-W, W + 1)
@@ -98,26 +133,7 @@ def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: 
     limb_s_k = np.full((K, T, L), np.nan)
 
     for ki, k in enumerate(lags):
-        # comp frame index = t + k
-        lo, hi = max(0, -k), min(T, T - k)
-        if hi <= lo:
-            continue
-        a = u_ref[lo:hi]
-        b = u_comp[lo + k:hi + k]
-        cos = np.clip(np.sum(a * b, axis=2), -1.0, 1.0)  # NaN propagates
-        err = np.arccos(cos)  # (n, L) radians
-        limb_s = np.clip(1.0 - (err - theta_free) / (theta_max - theta_free), 0.0, 1.0)
-        valid = ~np.isnan(limb_s)
-        # Scorable = enough of the body visible (base weights); average with motion weights.
-        enough = np.where(valid, LIMB_WEIGHTS, 0.0).sum(axis=1) >= params.min_valid_weight_frac * total_w
-        w = np.where(valid, weights, 0.0)
-        frame_k[ki, lo:hi] = np.where(
-            enough,
-            100.0 * np.sum(np.where(valid, limb_s, 0.0) * w, axis=1) / np.maximum(w.sum(axis=1), 1e-9),
-            np.nan,
-        )
-        err_k[ki, lo:hi] = np.rad2deg(err)
-        limb_s_k[ki, lo:hi] = limb_s
+        frame_k[ki], err_k[ki], limb_s_k[ki] = score_at_lag(u_ref, u_comp, int(k), weights, params)
 
     # Pick the lag that is best over a short neighbourhood, not per frame: a wrong timing can
     # match a single frame by luck, but rarely a whole stretch of movement at one lag.
@@ -145,19 +161,25 @@ def score_series(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float, params: 
 @dataclass
 class MirrorDecision:
     mirrored: bool
-    series: ScoreSeries
+    series: ScoreSeries  # the orientation that was chosen
     mean_original: float
     mean_mirrored: float
+    other: ScoreSeries | None = None  # the orientation that was rejected (for explanations)
 
 
 def score_with_mirroring(ref_pts: np.ndarray, comp_pts: np.ndarray, fps: float,
-                         params: Params) -> MirrorDecision:
-    """Score both orientations of the comparison dancer and keep the better one (global)."""
+                         params: Params, exclude: np.ndarray | None = None) -> MirrorDecision:
+    """Score both orientations of the comparison dancer and keep the better one (global).
+
+    exclude: (T,) frames to ignore when choosing the orientation (e.g. marked freestyle).
+    """
     orig = score_series(ref_pts, comp_pts, fps, params)
     mirr = score_series(ref_pts, mirror(comp_pts), fps, params)
     both = np.isfinite(orig.score) & np.isfinite(mirr.score)
+    if exclude is not None:
+        both &= ~exclude[:len(both)]
     m_o = float(np.mean(orig.score[both])) if both.any() else float("nan")
     m_m = float(np.mean(mirr.score[both])) if both.any() else float("nan")
     use_mirror = bool(np.isfinite(m_m) and m_m > m_o + params.mirror_margin)
     return MirrorDecision(mirrored=use_mirror, series=mirr if use_mirror else orig,
-                          mean_original=m_o, mean_mirrored=m_m)
+                          mean_original=m_o, mean_mirrored=m_m, other=orig if use_mirror else mirr)

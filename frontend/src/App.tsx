@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { getJob, getResults, mediaUrl } from './api'
+import { getCalibration, getJob, getPoses, getResults, mediaUrl } from './api'
 import ComparisonPlayer from './components/ComparisonPlayer/ComparisonPlayer'
 import UploadPanel from './components/UploadPanel'
-import type { JobStatus, Results } from './types'
+import type { Calibration, JobStatus, Poses, Results } from './types'
 
 const STATUS_LABEL: Record<JobStatus['status'], string> = {
   queued: 'Queued',
@@ -22,6 +22,9 @@ export default function App() {
   const [jobId, setJobId] = useState<string | null>(jobFromUrl)
   const [status, setStatus] = useState<JobStatus | null>(null)
   const [results, setResults] = useState<Results | null>(null)
+  const [poses, setPoses] = useState<Poses | null>(null)
+  const [calibration, setCalibration] = useState<Calibration | null>(null)
+  const [version, setVersion] = useState(0) // bump to reload results after a re-score
   const [error, setError] = useState<string | null>(null)
 
   function startJob(id: string) {
@@ -34,6 +37,7 @@ export default function App() {
     setJobId(null)
     setStatus(null)
     setResults(null)
+    setPoses(null)
     setError(null)
   }
 
@@ -47,7 +51,15 @@ export default function App() {
         const s = await getJob(jobId)
         if (cancelled) return
         setStatus(s)
-        if (s.status === 'done') setResults(await getResults(jobId))
+        if (s.status === 'done') {
+          // Pose data and calibration are optional extras: the player works without them.
+          const [r, p, c] = await Promise.all([getResults(jobId), getPoses(jobId).catch(() => null),
+            getCalibration().catch(() => null)])
+          if (cancelled) return
+          setPoses(p)
+          setCalibration(c)
+          setResults(r)
+        }
         else if (s.status === 'error') setError(s.error ?? 'Analysis failed')
         else timer = window.setTimeout(poll, 800)
       } catch (err) {
@@ -59,7 +71,7 @@ export default function App() {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [jobId])
+  }, [jobId, version])
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
@@ -89,9 +101,13 @@ export default function App() {
 
       {jobId && results && (
         <ComparisonPlayer
+          jobId={jobId}
           results={results}
+          poses={poses}
+          calibration={calibration}
           referenceUrl={mediaUrl(jobId, 'reference')}
           comparisonUrl={mediaUrl(jobId, 'comparison')}
+          onRescored={() => setVersion((v) => v + 1)}
         />
       )}
     </div>

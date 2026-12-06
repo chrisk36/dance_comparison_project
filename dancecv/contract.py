@@ -78,6 +78,27 @@ BodyPart = Literal["left_arm", "right_arm", "left_leg", "right_leg", "torso", "h
 BODY_PARTS: tuple[str, ...] = ("left_arm", "right_arm", "left_leg", "right_leg", "torso", "head")
 
 
+ReasonKind = Literal["limbs", "timing", "mirroring", "alignment_confidence", "pose_visibility", "freestyle"]
+
+
+class Reason(BaseModel):
+    """One measured cause behind a score, phrased for the dancer, with the numbers behind it."""
+
+    kind: ReasonKind
+    severity: Literal["info", "minor", "major"]  # major = explains most of the lost points
+    title: str  # short headline, e.g. "Running 0.4 s late"
+    detail: str  # one or two sentences with the measured values
+    evidence: dict = Field(default_factory=dict)  # machine-readable numbers behind the sentence
+
+
+class LimbError(BaseModel):
+    limb: str  # LIMB_NAMES entry, e.g. "l_forearm" (reference body's labels)
+    part: BodyPart
+    mean_err_deg: float  # mean angle error over the span
+    ref_direction: Optional[str] = None  # e.g. "up-left" (screen directions, comp shown as scored)
+    comp_direction: Optional[str] = None
+
+
 class Segment(BaseModel):
     start: float  # trimmed-clip seconds
     end: float
@@ -89,6 +110,10 @@ class Segment(BaseModel):
     severity_label: Literal["low", "medium", "high"]
     mean_score: float  # 0..100
     worst_body_parts: list[BodyPart]
+    # Explanation (optional so older results.json files still load).
+    reasons: list[Reason] = Field(default_factory=list)  # most important first
+    limb_errors: list[LimbError] = Field(default_factory=list)  # worst first
+    median_lag_s: Optional[float] = None  # tolerated lag inside the window (+ = comp late)
 
 
 class Span(BaseModel):
@@ -107,6 +132,29 @@ class Mirroring(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class FreestyleSpan(Span):
+    """A section where matching the reference isn't expected (dancer improvises)."""
+
+    source: Literal["auto", "user"]  # detected by dancecv.freestyle, or marked by a person
+    excluded: bool  # True: left out of the score; False: only a suggestion (still scored)
+    mean_score: Optional[float] = None  # what this span scored (before exclusion)
+    note: str = ""  # why it was detected / why it is only a suggestion
+    evidence: dict = Field(default_factory=dict)
+
+
+class FreestyleMarks(BaseModel):
+    """<job>/freestyle.json: a person's freestyle decisions, applied on (re)scoring."""
+
+    auto_detect: bool = True
+    marked: list[Span] = Field(default_factory=list)  # always excluded
+    rejected_auto: list[Span] = Field(default_factory=list)  # auto detections to keep scoring
+
+    def overlaps_rejected(self, start: float, end: float) -> bool:
+        """True if >= half of [start, end) is covered by a rejected span."""
+        cover = sum(max(0.0, min(end, r.end) - max(start, r.start)) for r in self.rejected_auto)
+        return cover >= 0.5 * (end - start)
+
+
 class Media(BaseModel):
     reference_trimmed: str
     comparison_trimmed: str
@@ -120,6 +168,25 @@ class Frames(BaseModel):
     mirrored: list[bool]
     part_scores: dict[str, list[Optional[float]]]  # body part -> 0..100 per frame
     limb_angle_err_deg: dict[str, list[Optional[float]]]  # limb -> angle error per frame
+    # True where the frame is inside an excluded freestyle span. score/part_scores keep the raw
+    # values there (for display); they are left out of overall_score and segments.
+    freestyle: list[bool] = Field(default_factory=list)
+
+
+class PartBreakdown(BaseModel):
+    part: BodyPart
+    mean_score: Optional[float]  # 0..100 over all scored frames
+    weight_share: float  # share of the frame score this part carries (motion weighting), 0..1
+
+
+class Explanation(BaseModel):
+    summary: str
+    reasons: list[Reason]
+    parts: list[PartBreakdown]
+    limb_weights: dict[str, float]  # limb -> weight actually used (after motion weighting)
+    pct_frames_flagged: Optional[float]
+    pose_coverage: float  # share of frames with a scorable pose in both videos, 0..1
+    median_lag_s: Optional[float]
 
 
 class Results(BaseModel):
@@ -133,6 +200,9 @@ class Results(BaseModel):
     no_pose_segments: list[Span]
     frames: Frames
     params: dict
+    explanation: Optional[Explanation] = None
+    freestyle_segments: list[FreestyleSpan] = Field(default_factory=list)
+    overall_score_with_freestyle: Optional[float] = None  # score if nothing were excluded
 
     def to_json(self) -> str:
         return self.model_dump_json(indent=2, by_alias=True)
