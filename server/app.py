@@ -548,6 +548,18 @@ def _coach_key(job_id: str, pair: Optional[str]) -> str:
     return f"{job_id}:{pair}" if pair else job_id
 
 
+def _pairing(job_id: str, pair: Optional[str]):
+    """Which dancers a pair's coaching is about; None when each video has one dancer (or for older jobs)."""
+    from dancecv.coach import Pairing
+
+    dancers = load_dancers(_job_dir(job_id))
+    if dancers is None:
+        return None
+    r, c = map(int, (pair or dancers.primary).split("-"))
+    return Pairing(reference=r + 1, comparison=c + 1, n_reference=len(dancers.reference.dancers),
+                   n_comparison=len(dancers.comparison.dancers))
+
+
 def _coaching_inputs(job_id: str, pair: Optional[str] = None):
     from dancecv.contract import Results
 
@@ -563,7 +575,7 @@ def _run_coaching(job_id: str, pair: Optional[str] = None) -> None:
 
     try:
         results, poses = _coaching_inputs(job_id, pair)
-        c = coach(results, poses)
+        c = coach(results, poses, pairing=_pairing(job_id, pair))
         out = _pair_dir(job_id, pair) / "coaching.json"
         tmp = out.with_suffix(".tmp")
         tmp.write_text(c.model_dump_json(indent=2))
@@ -638,6 +650,7 @@ def coach_chat(job_id: str, body: ChatRequest, pair: Optional[str] = None) -> di
     results, poses = _coaching_inputs(job_id, pair)  # 404 / 409 early
     try:
         history = [ChatTurn.model_validate(m) for m in body.messages]
-        return chat(results, poses, history, time=body.time, moment=body.moment).model_dump()
+        return chat(results, poses, history, time=body.time, moment=body.moment,
+                    pairing=_pairing(job_id, pair)).model_dump()
     except ValueError as e:
         raise HTTPException(422, str(e)) from e

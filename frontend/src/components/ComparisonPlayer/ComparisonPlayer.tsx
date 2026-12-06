@@ -351,7 +351,7 @@ export default function ComparisonPlayer({ jobId, dancers, pair, pairBusy, onPic
         </nav>
 
         <div className="@container min-h-0 flex-1" hidden={tab !== 'coach'}>
-          <CoachPanel key={pair} jobId={jobId} pair={pair} results={results} coaching={coaching} time={time} onSeek={seek} />
+          <CoachPanel key={pair} jobId={jobId} pair={pair} pairLabel={multi ? `Reference ${selRef + 1} ↔ You ${selComp + 1}` : null} results={results} coaching={coaching} time={time} onSeek={seek} />
         </div>
 
         <div className="@container min-h-0 flex-1 space-y-4 overflow-y-auto p-4" hidden={tab !== 'moments'}>

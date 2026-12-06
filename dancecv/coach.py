@@ -106,6 +106,28 @@ one its own tip, then add body details if there is room.
   repeat the priorities: they are shown right below it."""
 
 
+# ------------------------------------------------------------------------------------- several dancers
+class Pairing(BaseModel):
+    """Which dancers the facts compare, when a video has several (numbers are 1-based, as the UI shows them)."""
+
+    reference: int
+    comparison: int
+    n_reference: int
+    n_comparison: int
+
+
+def pairing_note(p: Optional[Pairing]) -> Optional[str]:
+    """What the coach is told about the pairing; None for one dancer per video (nothing to say)."""
+    if p is None or (p.n_reference == 1 and p.n_comparison == 1):
+        return None
+    ref = f"reference dancer {p.reference} of {p.n_reference}" if p.n_reference > 1 else "the reference dancer"
+    comp = f"dancer {p.comparison} of {p.n_comparison} in the cover video" if p.n_comparison > 1 else "the dancer in the cover video"
+    return (f"Context: several people dance in these videos. These facts compare one pair: {ref} and the dancer you are "
+            f"coaching, {comp}. The other dancers are scored separately and are not covered by these facts: do not "
+            "comment on them or on who is better, and if asked about another dancer, say they have their own "
+            "comparison the dancer can pick in the player. Talk to the dancer as \"you\" and don't mention dancer numbers.")
+
+
 # ------------------------------------------------------------------------------------- grounding
 _NUM = re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?")
 
@@ -329,11 +351,14 @@ def _ask_claude(client, model: str, system, messages: list[dict], schema: dict, 
     return next((b.text for b in resp.content if b.type == "text"), ""), []
 
 
-def claude_advice(sheet: FactSheet, client=None, model: str = MODEL) -> tuple[Optional[Advice], list[str]]:
+def claude_advice(sheet: FactSheet, client=None, model: str = MODEL,
+                  pairing: Optional[Pairing] = None) -> tuple[Optional[Advice], list[str]]:
     """Ask Claude for advice. Returns (advice or None, notes explaining a fallback)."""
     fallback = "used rule-based coaching"
+    note = pairing_note(pairing)
     text, notes = _ask_claude(client, model, SYSTEM,
-                              [{"role": "user", "content": "Measured facts:\n" + _facts_prompt(sheet)}],
+                              [{"role": "user", "content": (note + "\n\n" if note else "")
+                                + "Measured facts:\n" + _facts_prompt(sheet)}],
                               ADVICE_SCHEMA, "medium", fallback)
     if text is None:
         return None, notes
@@ -406,7 +431,7 @@ def facts_hash(sheet: FactSheet) -> str:
 
 
 def coach(results: Results, poses: dict, use_llm: Optional[bool] = None, client=None,
-          model: str = MODEL) -> Coaching:
+          model: str = MODEL, pairing: Optional[Pairing] = None) -> Coaching:
     sheet = build_facts(results, poses)
     rules = rule_advice(sheet)
     if use_llm is None:
@@ -418,7 +443,7 @@ def coach(results: Results, poses: dict, use_llm: Optional[bool] = None, client=
     elif not sheet.moments and not [f for f in sheet.overall if f.kind != "score"]:
         notes.append("Nothing to coach: no flagged moments.")
     else:
-        llm, notes = claude_advice(sheet, client=client, model=model)
+        llm, notes = claude_advice(sheet, client=client, model=model, pairing=pairing)
         if llm is not None:
             advice, rejected, used_rules = ground(llm, sheet, rules)
             source, used_model = ("claude+rules" if used_rules else "claude"), model
@@ -516,7 +541,7 @@ def rule_reply(sheet: FactSheet, focus: Optional[int], note: Optional[str] = Non
 
 def chat(results: Results, poses: dict, history: list[ChatTurn], time: Optional[float] = None,
          moment: Optional[int] = None, use_llm: Optional[bool] = None, client=None,
-         model: str = MODEL) -> ChatReply:
+         model: str = MODEL, pairing: Optional[Pairing] = None) -> ChatReply:
     """Reply to the last user turn in `history`, knowing where the viewer is in the video."""
     if not history or history[-1].role != "user":
         raise ValueError("The conversation must end with a question.")
@@ -535,7 +560,8 @@ def chat(results: Results, poses: dict, history: list[ChatTurn], time: Optional[
     messages[-1] = {"role": "user", "content": f"[{context}]\n\n{turns[-1].text}"}
     # The facts are the same for every message about this job: keep them in the cached system prompt.
     system = [{"type": "text", "text": CHAT_SYSTEM},
-              {"type": "text", "text": "Measured facts:\n" + _facts_prompt(sheet), "cache_control": {"type": "ephemeral"}}]
+              {"type": "text", "text": (lambda n: n + "\n\n" if n else "")(pairing_note(pairing))
+               + "Measured facts:\n" + _facts_prompt(sheet), "cache_control": {"type": "ephemeral"}}]
     fallback = "showing rule-based tips instead"
     text, notes = _ask_claude(client, model, system, messages, CHAT_SCHEMA, "low", fallback)
     if text is None:

@@ -17,6 +17,8 @@ interface Props {
   jobId: string
   /** Dancer pairing being coached (its own chat history). */
   pair?: string | null
+  /** Which dancers this coaching is about, e.g. "Reference 1 ↔ You 2"; only given when a video has several. */
+  pairLabel?: string | null
   results: Results
   coaching: CoachingHandle
   time: number
@@ -36,7 +38,7 @@ function loadChat(jobId: string): Message[] {
 }
 
 /** The Coach tab: tips for the moment on screen, the overall picture, and a chat that knows where you are. */
-export default function CoachPanel({ jobId, pair, results, coaching, time, onSeek }: Props) {
+export default function CoachPanel({ jobId, pair, pairLabel, results, coaching, time, onSeek }: Props) {
   const chatKey = pair ? `${jobId}:${pair}` : jobId
   const [messages, setMessages] = useState<Message[]>(() => loadChat(chatKey))
   const [draft, setDraft] = useState('')
@@ -83,6 +85,11 @@ export default function CoachPanel({ jobId, pair, results, coaching, time, onSee
   return (
     <div className="flex h-full flex-col">
       <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+        {pairLabel && (
+          <p className="text-[11px] text-slate-400" title="Coaching and chat are about this pairing. Pick another in Match dancers.">
+            Coaching for <span className="font-medium text-slate-600">{pairLabel}</span>
+          </p>
+        )}
         <section className="space-y-2">
           <SectionTitle>At {formatTime(time)}</SectionTitle>
           {segment && moment ? (
