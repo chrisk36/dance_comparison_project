@@ -35,5 +35,15 @@ class Params:
     merge_gap_s: float = 0.2
     min_no_pose_s: float = 0.5
 
+    # freestyle (see dancecv/freestyle.py)
+    freestyle_auto: bool = True  # detect freestyle sections automatically
+    freestyle_min_s: float = 2.0  # shorter low-match stretches are mistakes, not freestyle
+    freestyle_merge_gap_s: float = 0.5
+    freestyle_smooth_s: float = 1.0
+    freestyle_shift_s: float = 2.0  # if any shift up to this (or mirroring) matches, it's not freestyle
+    freestyle_min_motion: float = 0.5  # comp must move >= this x the reference's typical motion
+    freestyle_context_min: float = 65.0  # rest of the clip must score >= this for auto-exclusion
+    freestyle_max_frac: float = 0.35  # never auto-exclude more than this share of scored frames
+
     def to_dict(self) -> dict:
         return asdict(self)

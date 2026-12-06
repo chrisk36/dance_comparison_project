@@ -4,7 +4,8 @@ import { scoreToLevel, type SyncLevel } from '../../syncColor'
 /**
  * Per-frame sync level for display. Uses the same 0.2 s smoothing as the backend so the
  * colours agree with the flagged segments: red only inside a flagged segment, otherwise
- * green/amber from the smoothed score, grey where no dancer was found.
+ * green/amber from the smoothed score, grey where no dancer was found, violet in freestyle
+ * sections that are left out of the score.
  */
 export function buildSyncTrack(results: Results): SyncLevel[] {
   const { score } = results.frames
@@ -20,7 +21,9 @@ export function buildSyncTrack(results: Results): SyncLevel[] {
     for (let i = a; i < b; i++) flagged[i] = true
   }
 
+  const freestyle = results.frames.freestyle ?? []
   return score.map((v, i) => {
+    if (freestyle[i]) return 'freestyle'
     if (v === null) return 'none'
     if (flagged[i]) return 'bad'
     let sum = 0

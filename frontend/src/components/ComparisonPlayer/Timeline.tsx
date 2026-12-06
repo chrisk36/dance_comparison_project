@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { Segment } from '../../types'
+import type { FreestyleSpan, Segment } from '../../types'
 import { LEVEL_COLOR, type SyncLevel } from '../../syncColor'
 import { formatTime } from '../../format'
 
@@ -9,11 +9,12 @@ interface Props {
   duration: number
   time: number
   segments: Segment[]
+  freestyle?: FreestyleSpan[]
   onSeek(t: number): void
 }
 
 /** Colour strip of per-frame sync, flagged segments outlined, click anywhere to seek. */
-export default function Timeline({ track, fps, duration, time, segments, onSeek }: Props) {
+export default function Timeline({ track, fps, duration, time, segments, freestyle = [], onSeek }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const total = duration || track.length / fps
 
@@ -59,6 +60,17 @@ export default function Timeline({ track, fps, duration, time, segments, onSeek 
             className="pointer-events-none absolute inset-y-0 border-2 border-white/80"
             style={{ left: pct(s.start), width: pct(s.end - s.start) }}
           />
+        ))}
+        {freestyle.map((f) => (
+          <div
+            key={`fs-${f.start}`}
+            title={f.excluded ? 'Freestyle: not scored' : 'Possible freestyle (still scored)'}
+            className={`pointer-events-none absolute inset-y-0 flex items-center justify-center overflow-hidden text-[10px] font-medium uppercase tracking-wide text-violet-950 ${
+              f.excluded ? '' : 'border-2 border-dashed border-violet-300'}`}
+            style={{ left: pct(f.start), width: pct(f.end - f.start) }}
+          >
+            {f.excluded && 'freestyle'}
+          </div>
         ))}
         <div className="pointer-events-none absolute inset-y-0 w-0.5 bg-white" style={{ left: pct(time) }} />
       </div>

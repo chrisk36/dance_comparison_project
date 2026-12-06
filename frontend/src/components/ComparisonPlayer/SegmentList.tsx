@@ -4,6 +4,7 @@ import { formatPart, formatTime } from '../../format'
 interface Props {
   segments: Segment[]
   activeIndex: number
+  selectedIndex: number | null
   onSelect(s: Segment): void
 }
 
@@ -13,7 +14,7 @@ const SEVERITY_STYLE: Record<Segment['severity_label'], string> = {
   high: 'bg-red-500/15 text-red-300',
 }
 
-export default function SegmentList({ segments, activeIndex, onSelect }: Props) {
+export default function SegmentList({ segments, activeIndex, selectedIndex, onSelect }: Props) {
   if (segments.length === 0) {
     return <p className="text-sm text-zinc-400">No out-of-sync moments found.</p>
   }
@@ -23,17 +24,22 @@ export default function SegmentList({ segments, activeIndex, onSelect }: Props) 
         <li key={s.start}>
           <button
             onClick={() => onSelect(s)}
-            className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+            className={`w-full space-y-0.5 rounded-lg px-3 py-2 text-left text-sm ring-1 transition-colors ${
               i === activeIndex ? 'bg-zinc-700' : 'bg-zinc-900 hover:bg-zinc-800'
-            }`}
+            } ${i === selectedIndex ? 'ring-zinc-400' : 'ring-transparent'}`}
           >
-            <span className="font-medium tabular-nums">
-              {formatTime(s.start)}–{formatTime(s.end)}
-            </span>
-            <span className={`rounded px-1.5 py-0.5 text-xs ${SEVERITY_STYLE[s.severity_label]}`}>
-              {s.severity_label}
-            </span>
-            <span className="truncate text-zinc-400">{s.worst_body_parts.map(formatPart).join(', ')}</span>
+            <div className="flex items-center gap-2">
+              <span className="font-medium tabular-nums">
+                {formatTime(s.start)}–{formatTime(s.end)}
+              </span>
+              <span className={`rounded px-1.5 py-0.5 text-xs ${SEVERITY_STYLE[s.severity_label]}`}>
+                {s.severity_label}
+              </span>
+            </div>
+            {/* Main cause if explained, else the worst body parts. */}
+            <div className="truncate text-xs text-zinc-400">
+              {s.reasons?.[0]?.title ?? s.worst_body_parts.map(formatPart).join(', ')}
+            </div>
           </button>
         </li>
       ))}

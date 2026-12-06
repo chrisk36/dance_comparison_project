@@ -4,6 +4,7 @@ Examples:
   python run_pipeline.py test_videos/ref.mp4 test_videos/comp.mp4            # audio xcorr alignment
   python run_pipeline.py test_videos/ref.mp4 test_videos/comp.mp4 --offset 0 # offset-0 stub
   python run_pipeline.py --alignment path/to/alignment.json                  # use Wei's alignment
+  python run_pipeline.py ref.mp4 comp.mp4 --freestyle 10.5-14 --freestyle 20-22  # leave sections out
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from dancecv.alignment.stub import align
 from dancecv.config import REPO_ROOT, Params
+from dancecv.contract import FreestyleMarks, Span
 from dancecv.pipeline import run_from_alignment
 
 
@@ -26,6 +28,11 @@ def summarize(results, out_dir: Path) -> None:
     for s in results.segments:
         print(f"  {s.start:6.2f}-{s.end:6.2f}s  [{s.severity_label:6s}] mean {s.mean_score:5.1f}  "
               f"{', '.join(s.worst_body_parts)}")
+    for f in results.freestyle_segments:
+        state = "left out" if f.excluded else "suggested, still scored"
+        print(f"freestyle ({f.source}, {state}): {f.start:.2f}-{f.end:.2f}s")
+    if results.overall_score_with_freestyle is not None:
+        print(f"score with freestyle included: {results.overall_score_with_freestyle}")
     if results.no_pose_segments:
         print("no pose: " + ", ".join(f"{s.start:.2f}-{s.end:.2f}s" for s in results.no_pose_segments))
     print(f"results: {out_dir / 'results.json'}")
@@ -41,7 +48,16 @@ def main() -> None:
     ap.add_argument("--out", help="output directory (default outputs/runs/<ref>_vs_<comp>)")
     ap.add_argument("--model", default="full", choices=["full", "heavy"])
     ap.add_argument("--no-debug", action="store_true", help="skip debug video/images")
+    ap.add_argument("--freestyle", action="append", default=[], metavar="START-END",
+                    help="leave a freestyle section out of the score (seconds in the trimmed clip); repeatable")
+    ap.add_argument("--no-auto-freestyle", action="store_true", help="don't detect freestyle sections")
     args = ap.parse_args()
+
+    try:
+        marked = [Span(start=float(a), end=float(b)) for a, b in (f.split("-", 1) for f in args.freestyle)]
+    except ValueError:
+        ap.error("--freestyle takes START-END in seconds, e.g. 10.5-14")
+    marks = FreestyleMarks(auto_detect=not args.no_auto_freestyle, marked=marked)
 
     params = Params(model=args.model)
     t0 = time.time()
@@ -64,7 +80,8 @@ def main() -> None:
             print(f"[{time.time() - t0:5.1f}s] {stage}")
             last["stage"] = stage
 
-    results = run_from_alignment(alignment_path, out_dir, params, debug=not args.no_debug, progress=progress)
+    results = run_from_alignment(alignment_path, out_dir, params, debug=not args.no_debug, progress=progress,
+                                 freestyle=marks)
     summarize(results, out_dir)
     print(f"done in {time.time() - t0:.1f}s")
 

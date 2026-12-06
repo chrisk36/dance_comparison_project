@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "labels": [
+    "different",
+    "similar",
+    "good"
+  ],
+  "guidelines": {
+    "good": "Same choreography, on the beat, moves clearly recognisable. Small differences in style, body shape or camera angle are fine, and so is dancing it mirrored.",
+    "similar": "Clearly attempting the same choreography, but with noticeable mistakes: some moves wrong or missing, sloppy shapes, or off the beat in places.",
+    "different": "Mostly not the same choreography, or so far off the beat / so incomplete that it would not pass as a cover."
+  },
+  "pairs": [
+    {
+      "pair_id": "synthetic/self",
+      "source": "synthetic",
+      "description": "Reference vs itself (identical copy). Label follows from construction. Source: K-pop reference clip, 15 s.",
+      "results_path": null,
+      "score": 100.0,
+      "annotations": [
+        {
+          "annotator": "by-construction",
+          "label": "good",
+          "notes": "Synthetic control, not a human judgment. Regenerate with sanity_checks.py.",
+          "reviewed_full_video": false,
+          "moments": [],
+          "segment_feedback": [],
+          "created": "2026-11-20T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "pair_id": "synthetic/mirrored",
+      "source": "synthetic",
+      "description": "Reference vs its horizontally flipped copy. Mirrored dancing is acceptable by design. Source: K-pop reference clip, 15 s.",
+      "results_path": null,
+      "score": 97.4,
+      "annotations": [
+        {
+          "annotator": "by-construction",
+          "label": "good",
+          "notes": "Synthetic control, not a human judgment. Regenerate with sanity_checks.py.",
+          "reviewed_full_video": false,
+          "moments": [],
+          "segment_feedback": [],
+          "created": "2026-11-20T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "pair_id": "synthetic/shift_0.1",
+      "source": "synthetic",
+      "description": "Reference vs itself 0.1 s (3 frames) late: within normal human timing variation. Source: K-pop reference clip, 15 s.",
+      "results_path": null,
+      "score": 99.3,
+      "annotations": [
+        {
+          "annotator": "by-construction",
+          "label": "good",
+          "notes": "Synthetic control, not a human judgment. Regenerate with sanity_checks.py.",
+          "reviewed_full_video": false,
+          "moments": [],
+          "segment_feedback": [],
+          "created": "2026-11-20T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "pair_id": "synthetic/shift_0.7",
+      "source": "synthetic",
+      "description": "Reference vs itself 0.7 s late: right moves, but more than a beat off throughout. Source: K-pop reference clip, 15 s.",
+      "results_path": null,
+      "score": 59.9,
+      "annotations": [
+        {
+          "annotator": "by-construction",
+          "label": "different",
+          "notes": "Synthetic control, not a human judgment. Regenerate with sanity_checks.py.",
+          "reviewed_full_video": false,
+          "moments": [],
+          "segment_feedback": [],
+          "created": "2026-11-20T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "pair_id": "synthetic/shift_1.5",
+      "source": "synthetic",
+      "description": "Reference vs itself 1.5 s late: right moves, but several beats off throughout. Source: K-pop reference clip, 15 s.",
+      "results_path": null,
+      "score": 57.6,
+      "annotations": [
+        {
+          "annotator": "by-construction",
+          "label": "different",
+          "notes": "Synthetic control, not a human judgment. Regenerate with sanity_checks.py.",
+          "reviewed_full_video": false,
+          "moments": [],
+          "segment_feedback": [],
+          "created": "2026-11-20T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}
