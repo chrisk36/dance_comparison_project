@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
-import { addPair, getCalibration, getDancerPoses, getDancers, getJob, getPoses, getResults, mediaUrl, putSeeds } from './api'
+import { addPair, getCalibration, getDancerPoses, getDancers, getJob, getPoses, getResults, mediaUrl, putSeeds, type SeedsRequest } from './api'
 import ComparisonPlayer from './components/ComparisonPlayer/ComparisonPlayer'
 import LoadingScreen from './components/LoadingScreen'
 import UploadPanel from './components/UploadPanel'
-import type { Calibration, DancerPoses, Dancers, JobStatus, Poses, Results, Seed } from './types'
+import type { Calibration, DancerPoses, Dancers, JobStatus, Poses, Results } from './types'
 
 // The job id lives in the URL (?job=…) so a reload or shared link reopens the results.
 function jobFromUrl(): string | null {
@@ -47,12 +47,12 @@ export default function App() {
   }
 
   // Re-track from clicks on the dancers; everything is re-scored, so reload who is who afterwards.
-  async function seedDancers(seeds: { reference: Seed[] | null; comparison: Seed[] | null }) {
+  async function seedDancers(req: SeedsRequest) {
     if (!jobId || pairBusy) return
     setPairBusy(true)
     setNotice(null)
     try {
-      await putSeeds(jobId, seeds)
+      await putSeeds(jobId, req)
       let s: JobStatus
       for (;;) {
         await new Promise((res) => setTimeout(res, 500))
@@ -73,7 +73,7 @@ export default function App() {
       const tracked = (v: { dancers: unknown[] } | undefined) => v?.dancers.length ?? 0
       setNotice({
         tone: 'info',
-        text: `Tracking restarted from your clicks: ${tracked(d?.reference)} dancer(s) in the reference, ${tracked(d?.comparison)} in yours. `
+        text: `Dancers matched up: ${tracked(d?.reference)} dancer(s) in the reference, ${tracked(d?.comparison)} in yours. `
           + (now == null ? '' : was != null && Math.round(was) !== Math.round(now)
             ? `Score ${Math.round(was)} → ${Math.round(now)}.`
             : `Score ${Math.round(now)} (the people you picked are the ones already being compared, so it is the same).`),

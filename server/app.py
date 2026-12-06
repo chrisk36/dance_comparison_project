@@ -447,6 +447,10 @@ class SeedsRequest(BaseModel):
 
     reference: Optional[list[Seed]] = None
     comparison: Optional[list[Seed]] = None
+    # How many dancers each video has (the most that can be clicked). Without clicks, a changed number
+    # tracks that many people automatically. Omit to keep the current number.
+    reference_dancers: Optional[int] = None
+    comparison_dancers: Optional[int] = None
 
 
 def _reseed(job_id: str, body: SeedsRequest) -> None:
@@ -456,7 +460,8 @@ def _reseed(job_id: str, body: SeedsRequest) -> None:
         if not alignment.exists():
             save_alignment(Alignment.model_validate(_results(job_id)["alignment"]), alignment)
         run_from_alignment(alignment, out, Params(), debug=False, progress=_progress(job_id),
-                           reference_seeds=body.reference, comparison_seeds=body.comparison)
+                           reference_seeds=body.reference, comparison_seeds=body.comparison,
+                           reference_dancers=body.reference_dancers, comparison_dancers=body.comparison_dancers)
         _set(job_id, status="done", progress=1.0, detail=None)
     except Exception as e:  # nothing was overwritten: the earlier results stay valid, so say what went wrong
         traceback.print_exc()
@@ -465,18 +470,26 @@ def _reseed(job_id: str, body: SeedsRequest) -> None:
 
 @app.put("/api/jobs/{job_id}/seeds")
 def put_seeds(job_id: str, body: SeedsRequest) -> dict:
-    """Pick the dancers by clicking on them: tracking restarts from the clicks (poses are detected once and
+    """Match up the dancers: set how many each video has and/or click on them. Tracking restarts from the clicks (or, with only a changed count, automatically; poses are detected once and
     cached, so this takes seconds) and every pairing is re-scored. Poll the job status; if it finishes
     "done" with an `error`, the clicks were not usable and the earlier results are unchanged."""
     res = _results(job_id)
-    if body.reference is None and body.comparison is None:
-        raise HTTPException(422, "Give clicks for the reference and/or the comparison video.")
+    if all(x is None for x in (body.reference, body.comparison, body.reference_dancers, body.comparison_dancers)):
+        raise HTTPException(422, "Give clicks or a dancer count for the reference and/or the comparison video.")
     if _get(job_id).status not in ("done", "error"):
         raise HTTPException(409, "the job is still being processed")
     duration = len(res["frames"]["t"]) / res["fps"]
+    dancers = load_dancers(_job_dir(job_id))
     for name, seeds in (("reference", body.reference), ("comparison", body.comparison)):
-        if seeds and dancers_in(seeds) > MAX_DANCERS:
-            raise HTTPException(422, f"The {name} video can have up to {MAX_DANCERS} dancers.")
+        # Clicking is limited to the number of dancers set for the video: the one in this request, else the current
+        # one (1 for jobs from before dancer counts existed).
+        asked = getattr(body, f"{name}_dancers")
+        if asked is not None and not 1 <= asked <= MAX_DANCERS:
+            raise HTTPException(422, f"The {name} video can have 1 to {MAX_DANCERS} dancers.")
+        limit = asked or (getattr(dancers, name).max_people if dancers else 1)
+        if seeds and dancers_in(seeds) > limit:
+            raise HTTPException(422, f"You said the {name} video has {limit} dancer{'s' if limit > 1 else ''}: "
+                                     f"click at most {limit}.")
         if seeds and len(seeds) % dancers_in(seeds):
             raise HTTPException(422, f"Click the same dancers at every moment you add in the {name} video.")
         if any(sd.time > duration + 1e-6 for sd in seeds or []):

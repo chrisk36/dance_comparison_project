@@ -190,7 +190,7 @@ def dancers_in(seeds: list[Seed]) -> int:
 
 
 class VideoDancers(BaseModel):
-    max_people: int  # how many people are tracked in this video
+    max_people: int  # how many dancers the uploader said are in this video: the most that can be picked by clicking
     dancers: list[DancerTrack]
     # Clicks that picked the dancers (dancer N = Nth seed); empty = found automatically, left to right.
     seeds: list[Seed] = Field(default_factory=list)

@@ -16,11 +16,9 @@ interface SlotValue {
   mode: 'file' | 'link'
   file: File | null
   url: string
-  /** People dancing in the video (each one is tracked and can be matched with a dancer in the other video). */
-  dancers: number
 }
 
-const emptySlot = (): SlotValue => ({ mode: 'file', file: null, url: '', dancers: 1 })
+const emptySlot = (): SlotValue => ({ mode: 'file', file: null, url: '' })
 
 function toSource(v: SlotValue): VideoSource | null {
   if (v.mode === 'file') return v.file ? { file: v.file } : null
@@ -46,7 +44,7 @@ export default function UploadPanel({ onJobCreated }: Props) {
     setBusy(true)
     setError(null)
     try {
-      onJobCreated(await createJob(refSource, compSource, { reference: reference.dancers, comparison: comparison.dancers }))
+      onJobCreated(await createJob(refSource, compSource))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       setBusy(false)
@@ -221,14 +219,6 @@ function Slot({ title, tag, role, value, onChange, disabled, limits }: SlotProps
           </label>
         )}
       </div>
-      <label className="dancers-row">
-        Dancers in this video
-        <select value={value.dancers} disabled={disabled}
-          onChange={(e) => onChange({ ...value, dancers: Number(e.target.value) })}>
-          {Array.from({ length: limits?.max_dancers ?? 4 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-        </select>
-        {value.dancers > 1 && <small>Each dancer is scored; pick who matches whom after.</small>}
-      </label>
       <div className="slot-foot">
         <span className={'dot ' + (ready ? 'ready' : '')} />
         {ready ? 'Ready to compare' : 'Waiting for a video'}

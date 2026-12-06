@@ -249,7 +249,8 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
         and the others are written to <out_dir>/pairs/<ref>-<comp>/. Returns the first pair's results.
     reference_seeds / comparison_seeds: clicks that pick the dancers of a video (dancer N = Nth click).
         None keeps what dancers.json has (clicks, or automatic tracking); [] goes back to automatic.
-        New clicks change who is who, so every earlier pairing is discarded (once tracking succeeded).
+        New clicks, or a different dancer count, change who is who, so every earlier pairing is discarded
+        (once tracking succeeded).
     """
     params = params or Params()
     alignment_path = Path(alignment_path)
@@ -259,11 +260,15 @@ def run_from_alignment(alignment_path: str | Path, out_dir: str | Path | None = 
 
     al = load_alignment(alignment_path)
     previous = load_dancers(out_dir)
-    reseed = reference_seeds is not None or comparison_seeds is not None
+    count_changed = previous is not None and bool(
+        (reference_dancers and reference_dancers != previous.reference.max_people)
+        or (comparison_dancers and comparison_dancers != previous.comparison.max_people))
+    reseed = reference_seeds is not None or comparison_seeds is not None or count_changed
     ref_seeds = reference_seeds if reference_seeds is not None else (previous.reference.seeds if previous else [])
     comp_seeds = comparison_seeds if comparison_seeds is not None else (previous.comparison.seeds if previous else [])
-    n_ref = dancers_in(ref_seeds) or reference_dancers or (previous.reference.max_people if previous else 1)
-    n_comp = dancers_in(comp_seeds) or comparison_dancers or (previous.comparison.max_people if previous else 1)
+    # The count the uploader chose stays the limit for clicking, however many dancers the clicks picked.
+    n_ref = max(reference_dancers or (previous.reference.max_people if previous else 1), dancers_in(ref_seeds))
+    n_comp = max(comparison_dancers or (previous.comparison.max_people if previous else 1), dancers_in(comp_seeds))
 
     # 1. Frame-locked trimmed clips (use the alignment step's if it made them).
     report("trim", 0.0)

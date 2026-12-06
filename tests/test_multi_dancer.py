@@ -83,7 +83,9 @@ def job(tmp_path, monkeypatch):
 
     def fake_extract(clip, model="full", use_cache=True, progress=None, max_people=1, seeds=None):
         asked[Path(clip).name] = max_people
-        return seqs["ref" if "ref" in str(clip) else "comp"]
+        seq = seqs["ref" if "ref" in str(clip) else "comp"]
+        n = max(max_people, len(seeds or []))  # like the real thing: no more people than asked for
+        return PoseSeq(t=seq.t, kp=seq.kp[:, :n], world=seq.world[:, :n], width=seq.width, height=seq.height, fps=seq.fps)
 
     monkeypatch.setattr(pipeline, "extract_poses", fake_extract)
     out = tmp_path / "job"
@@ -362,3 +364,47 @@ def test_inconsistent_repeat_clicks_are_rejected():
     sd = lambda t, x: Seed(time=t, x=x / 800, y=1 / 3)  # noqa: E731
     with pytest.raises(ValueError, match="same dancers"):
         _build_tracks(dets, 800, 600, 2, 30, seeds=[sd(0, 100), sd(0, 300), sd(0.5, 100)], times=np.arange(30) / 30)
+
+
+def test_clicks_are_limited_to_the_dancers_chosen_at_upload(client):
+    ok = {"time": 1.0, "x": 0.5, "y": 0.5}
+    r = client.put("/api/jobs/abc123/seeds", json={"reference": [ok, {**ok, "x": 0.2}]})  # reference was uploaded as 1 dancer
+    assert r.status_code == 422 and "1 dancer" in r.json()["detail"]
+    r = client.put("/api/jobs/abc123/seeds", json={"comparison": [ok, {**ok, "x": 0.2}, {**ok, "x": 0.8}]})  # comparison: 2
+    assert r.status_code == 422 and "at most 2" in r.json()["detail"]
+
+
+def test_chosen_dancer_count_survives_reseeding_with_fewer_clicks(job):
+    out, _ = job
+    pipeline.run_from_alignment(out / "alignment.json", out, debug=False,
+                                comparison_seeds=[Seed(time=0.5, x=0.25, y=0.5)])
+    d = Dancers.model_validate_json((out / "dancers.json").read_text())
+    assert d.comparison.max_people == 2  # still the limit for the next round of clicks
+
+
+def test_dancer_count_can_be_set_with_the_clicks(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(app_mod, "run_from_alignment", lambda *a, **kw: calls.append(kw))
+    ok = {"time": 1.0, "x": 0.5, "y": 0.5}
+    # reference uploaded as 1 dancer; raising the count in the same request allows clicking 2
+    r = client.put("/api/jobs/abc123/seeds", json={"reference": [ok, {**ok, "x": 0.2}], "reference_dancers": 2})
+    assert r.status_code == 200
+    for _ in range(200):
+        if calls:
+            break
+        time.sleep(0.01)
+    assert calls[0]["reference_dancers"] == 2 and len(calls[0]["reference_seeds"]) == 2
+    # a count alone (no clicks) is a valid request; an out-of-range count is not
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison_dancers": 3}).status_code == 200
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison_dancers": 9}).status_code == 422
+    assert client.put("/api/jobs/abc123/seeds", json={"comparison_dancers": 0}).status_code == 422
+
+
+def test_changing_the_count_retracks_automatically_and_drops_old_pairings(job):
+    out, asked = job
+    assert (out / "pairs" / "0-1" / "results.json").exists()  # from comparison_dancers=2
+    pipeline.run_from_alignment(out / "alignment.json", out, debug=False, comparison_dancers=1, comparison_seeds=[])
+    d = Dancers.model_validate_json((out / "dancers.json").read_text())
+    assert d.comparison.max_people == 1 and [(p.reference, p.comparison) for p in d.pairs] == [(0, 0)]
+    assert not (out / "pairs").exists()
+    assert asked["comp_clip.mp4"] == 1

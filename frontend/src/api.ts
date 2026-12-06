@@ -20,17 +20,8 @@ export type VideoSource = { file: File } | { url: string }
 /** Which dancer pairing an endpoint is about: "<reference>-<comparison>" (0-based); none = the default one. */
 const q = (pair?: string | null) => (pair ? `?pair=${pair}` : '')
 
-/** How many people to track in each video (1 = a solo dance). */
-export interface DancerCounts {
-  reference: number
-  comparison: number
-}
-
-export async function createJob(reference: VideoSource, comparison: VideoSource,
-  dancers: DancerCounts = { reference: 1, comparison: 1 }): Promise<string> {
+export async function createJob(reference: VideoSource, comparison: VideoSource): Promise<string> {
   const body = new FormData()
-  body.append('reference_dancers', String(dancers.reference))
-  body.append('comparison_dancers', String(dancers.comparison))
   for (const [name, source] of [['reference', reference], ['comparison', comparison]] as const) {
     if ('file' in source) body.append(name, source.file)
     else body.append(`${name}_url`, source.url)
@@ -65,15 +56,24 @@ export async function getDancers(jobId: string): Promise<Dancers | null> {
 }
 
 /**
- * Picks the dancers of a video by clicks (dancer N = Nth click); null leaves a video as it is, [] goes back to
+ * Matches up the dancers of a video by clicks (dancer N = Nth click); null leaves a video as it is, [] goes back to
  * automatic. Re-tracks and re-scores everything: poll getJob until done. A job that ends "done" with an `error`
  * could not use the clicks and kept its earlier results.
  */
-export async function putSeeds(jobId: string, seeds: { reference: Seed[] | null; comparison: Seed[] | null }): Promise<void> {
+export interface SeedsRequest {
+  reference: Seed[] | null
+  comparison: Seed[] | null
+  /** How many dancers each video has (the most that can be clicked); without clicks, tracks that many automatically. */
+  referenceDancers?: number
+  comparisonDancers?: number
+}
+
+export async function putSeeds(jobId: string, req: SeedsRequest): Promise<void> {
   await json(await fetch(`/api/jobs/${jobId}/seeds`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(seeds),
+    body: JSON.stringify({ reference: req.reference, comparison: req.comparison,
+      reference_dancers: req.referenceDancers, comparison_dancers: req.comparisonDancers }),
   }))
 }
 
